@@ -1,6 +1,6 @@
 # Hostpanel Stripe plugin
 
-Published by Innovayse. Card payments through [Stripe Checkout](https://docs.stripe.com/payments/checkout) for [Hostpanel](https://github.com/innovayse/hostpanel), as an installable payment plugin. It is built only against the published [`Hostpanel.Sdk`](https://www.nuget.org/packages/Hostpanel.Sdk) package (pinned to 3.0.0) and does not reference the host.
+Published by Innovayse. Card payments through [Stripe Checkout](https://docs.stripe.com/payments/checkout) for [Hostpanel](https://github.com/innovayse/hostpanel), as an installable payment plugin. It is built only against the published [`Hostpanel.Sdk`](https://www.nuget.org/packages/Hostpanel.Sdk) package (pinned to 3.1.0) and does not reference the host.
 
 ## What it does
 
