@@ -1,0 +1,40 @@
+using Innovayse.Hostpanel.Plugins.Stripe.Domain;
+
+namespace Innovayse.Hostpanel.Plugins.Stripe.Application.Interfaces;
+
+/// <summary>
+/// The port to the few Stripe calls the plugin makes. The gateway use cases depend on this contract only; the
+/// HTTP client in Infrastructure implements it.
+/// </summary>
+internal interface IStripeApi
+{
+    /// <summary>Opens a Checkout Session.</summary>
+    /// <param name="instruction">What to open.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>The session Stripe created.</returns>
+    /// <exception cref="StripeApiException">Stripe answered with an error status.</exception>
+    Task<StripeCheckoutSession> CreateCheckoutSessionAsync(StripeCheckoutInstruction instruction, CancellationToken ct);
+
+    /// <summary>Reads a Checkout Session by id.</summary>
+    /// <param name="sessionId">The session id, which must have the <c>cs_</c> shape so it cannot alter the request path.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>The session.</returns>
+    /// <exception cref="ArgumentException"><paramref name="sessionId"/> is not a Checkout Session id.</exception>
+    /// <exception cref="StripeApiException">Stripe answered with an error status.</exception>
+    Task<StripeCheckoutSession> GetCheckoutSessionAsync(string sessionId, CancellationToken ct);
+
+    /// <summary>Expires an open Checkout Session, so the payer can no longer pay through it.</summary>
+    /// <param name="sessionId">The session id, which must have the <c>cs_</c> shape so it cannot alter the request path.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>The session as Stripe now holds it, expired.</returns>
+    /// <exception cref="ArgumentException"><paramref name="sessionId"/> is not a Checkout Session id.</exception>
+    /// <exception cref="StripeApiException">Stripe refused: the session is not open any more, or the call failed.</exception>
+    Task<StripeCheckoutSession> ExpireCheckoutSessionAsync(string sessionId, CancellationToken ct);
+
+    /// <summary>Refunds a payment.</summary>
+    /// <param name="instruction">What to refund.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>The refund id (<c>re_...</c>).</returns>
+    /// <exception cref="StripeApiException">Stripe answered with an error status.</exception>
+    Task<string> CreateRefundAsync(StripeRefundInstruction instruction, CancellationToken ct);
+}

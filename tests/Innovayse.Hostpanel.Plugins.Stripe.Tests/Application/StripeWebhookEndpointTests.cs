@@ -1,0 +1,226 @@
+using System.Text;
+using Hostpanel.Sdk.Plugins.Endpoints;
+using Hostpanel.Sdk.Plugins.Enums;
+using Innovayse.Hostpanel.Plugins.Stripe.Tests.Domain;
+using Innovayse.Hostpanel.Plugins.Stripe.Tests.Fixtures;
+
+namespace Innovayse.Hostpanel.Plugins.Stripe.Tests.Application;
+
+/// <summary>
+/// The webhook as the host delivers it: a callback call with the raw body and the headers, answered with a plain
+/// acknowledgement. A valid delivery is accepted and recorded once, a forged or stale one is refused, a redelivery
+/// is a no-op and an event the plugin does not act on is acknowledged so Stripe stops sending it.
+/// </summary>
+public sealed class StripeWebhookEndpointTests
+{
+    /// <summary>A paid Checkout Session event.</summary>
+    private const string PaidEvent =
+        """{"id":"evt_1","type":"checkout.session.completed","data":{"object":{"id":"cs_test_1","payment_status":"paid","payment_intent":"pi_1","client_reference_id":"INV7-1","amount_total":1001,"currency":"usd"}}}""";
+
+    /// <summary>The instant the gateway clock reads.</summary>
+    private static readonly DateTimeOffset Now = new(2026, 11, 4, 12, 0, 0, TimeSpan.Zero);
+
+    /// <summary>The gateway, its Stripe stand-in and its log.</summary>
+    private readonly StripeGatewayHarness _harness = new();
+
+    /// <summary>The plugin store the call carries.</summary>
+    private readonly FakePluginStore _store = new();
+
+    /// <summary>Builds the callback call the host would forward.</summary>
+    /// <param name="body">The raw body.</param>
+    /// <param name="signature">The <c>Stripe-Signature</c> header value, or null to send none.</param>
+    /// <param name="area">The area the call is made through.</param>
+    /// <param name="route">The declared route that matched.</param>
+    /// <returns>The call.</returns>
+    private PluginCall CallWith(string body, string? signature, PluginArea area = PluginArea.Callback, string route = "/webhook")
+    {
+        var headers = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Content-Type"] = ["application/json"],
+        };
+        if (signature is not null)
+        {
+            // The host forwards names in whatever case the sender used.
+            headers["stripe-signature"] = [signature];
+        }
+
+        return new PluginCall
+        {
+            Area = area,
+            Method = PluginRouteMethod.Post,
+            Route = route,
+            Language = "en",
+            Caller = new PluginCaller { UserRef = "callback" },
+            Host = new FakePluginHost(),
+            Store = _store,
+            Headers = headers,
+            Body = Encoding.UTF8.GetBytes(body),
+            ContentType = "application/json",
+        };
+    }
+
+    /// <summary>Signs a body with the webhook secret at a given time.</summary>
+    /// <param name="body">The body to sign.</param>
+    /// <param name="signedAt">The signing time.</param>
+    /// <returns>The header value.</returns>
+    private static string Sign(string body, DateTimeOffset signedAt)
+    {
+        return StripeWebhookSignatureTests.HeaderFor(body, signedAt, StripeGatewayHarness.WebhookSecret);
+    }
+
+    /// <summary>Delivers a body to a gateway whose clock reads <see cref="Now"/>.</summary>
+    /// <param name="call">The call.</param>
+    /// <returns>The reply.</returns>
+    private Task<PluginReply> DeliverAsync(PluginCall call)
+    {
+        return _harness.Create(clock: new FixedTimeProvider(Now)).HandleAsync(call, CancellationToken.None);
+    }
+
+    /// <summary>Reads the text of a raw reply.</summary>
+    /// <param name="reply">The reply.</param>
+    /// <returns>The body as text.</returns>
+    private static string TextOf(PluginReply reply)
+    {
+        return Encoding.UTF8.GetString(reply.RawBody.Span);
+    }
+
+    /// <summary>A correctly signed event is accepted with a plain 200, and recorded once under its event id.</summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task Handle_AcceptsAValidSignatureAsync()
+    {
+        var reply = await DeliverAsync(CallWith(PaidEvent, Sign(PaidEvent, Now)));
+
+        reply.Kind.Should().Be(PluginReplyKind.Raw);
+        reply.Status.Should().Be(200);
+        reply.ContentType.Should().StartWith("text/plain");
+        TextOf(reply).Should().Be("OK");
+        _store.Values.Should().ContainKey("stripe:event:evt_1");
+    }
+
+    /// <summary>A wrong signature is refused with a plain 400 that says nothing about why, and nothing is recorded.</summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task Handle_RefusesAnInvalidSignatureAsync()
+    {
+        var forged = StripeWebhookSignatureTests.HeaderFor(PaidEvent, Now, "whsec_someone_elses_secret");
+
+        var reply = await DeliverAsync(CallWith(PaidEvent, forged));
+
+        reply.Kind.Should().Be(PluginReplyKind.Raw);
+        reply.Status.Should().Be(400);
+        reply.ContentType.Should().StartWith("text/plain");
+        TextOf(reply).Should().Be("Invalid signature");
+        _store.Writes.Should().Be(0);
+    }
+
+    /// <summary>A request without the signature header is refused.</summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task Handle_RefusesARequestWithoutASignatureAsync()
+    {
+        var reply = await DeliverAsync(CallWith(PaidEvent, null));
+
+        reply.Status.Should().Be(400);
+        _store.Writes.Should().Be(0);
+    }
+
+    /// <summary>A body changed after it was signed fails the check, so the signature covers the exact bytes received.</summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task Handle_RefusesABodyChangedAfterSigningAsync()
+    {
+        var signature = Sign(PaidEvent, Now);
+
+        var reply = await DeliverAsync(CallWith(PaidEvent.Replace("1001", "1"), signature));
+
+        reply.Status.Should().Be(400);
+        _store.Writes.Should().Be(0);
+    }
+
+    /// <summary>A genuine delivery captured and sent again after the tolerance has passed is refused as a replay.</summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task Handle_RefusesAStaleTimestampAsync()
+    {
+        var reply = await DeliverAsync(CallWith(PaidEvent, Sign(PaidEvent, Now.AddMinutes(-10))));
+
+        reply.Status.Should().Be(400);
+        _store.Writes.Should().Be(0);
+    }
+
+    /// <summary>The same event delivered twice is acknowledged both times but recorded once, so a redelivery changes nothing.</summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task Handle_AcknowledgesARedeliveryWithoutRecordingItAgainAsync()
+    {
+        var gateway = _harness.Create(clock: new FixedTimeProvider(Now));
+        var call = CallWith(PaidEvent, Sign(PaidEvent, Now));
+
+        var first = await gateway.HandleAsync(call, CancellationToken.None);
+        var second = await gateway.HandleAsync(call, CancellationToken.None);
+
+        first.Status.Should().Be(200);
+        second.Status.Should().Be(200);
+        TextOf(second).Should().Be("OK");
+        _store.Writes.Should().Be(1);
+    }
+
+    /// <summary>An event type the plugin does not act on is acknowledged with 200, so Stripe does not retry it, and is not recorded.</summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task Handle_AcknowledgesAnUnknownEventTypeAsync()
+    {
+        const string body = """{"id":"evt_9","type":"customer.created","data":{"object":{"id":"cus_1"}}}""";
+
+        var reply = await DeliverAsync(CallWith(body, Sign(body, Now)));
+
+        reply.Status.Should().Be(200);
+        TextOf(reply).Should().Be("OK");
+        _store.Writes.Should().Be(0);
+    }
+
+    /// <summary>With no webhook secret saved nothing can be verified, so every delivery is refused.</summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task Handle_RefusesEveryDeliveryWhenNoSecretIsSavedAsync()
+    {
+        var gateway = _harness.Create(new() { ["integration:stripe:webhook_secret"] = null }, new FixedTimeProvider(Now));
+
+        var reply = await gateway.HandleAsync(CallWith(PaidEvent, Sign(PaidEvent, Now)), CancellationToken.None);
+
+        reply.Status.Should().Be(400);
+        TextOf(reply).Should().Be("Webhook is not configured");
+        _store.Writes.Should().Be(0);
+    }
+
+    /// <summary>A call that did not come through the declared callback route gets a problem, never an acknowledgement.</summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task Handle_AnswersAProblemForACallThatIsNotTheCallbackRouteAsync()
+    {
+        var wrongArea = await DeliverAsync(CallWith(PaidEvent, Sign(PaidEvent, Now), PluginArea.Client));
+        var wrongRoute = await DeliverAsync(CallWith(PaidEvent, Sign(PaidEvent, Now), route: "/other"));
+
+        wrongArea.Kind.Should().Be(PluginReplyKind.Problem);
+        wrongRoute.Kind.Should().Be(PluginReplyKind.Problem);
+        _store.Writes.Should().Be(0);
+    }
+
+    /// <summary>Neither the signing secret nor the body nor the header reaches the log, whichever way a delivery ends.</summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task Handle_NeverWritesTheSecretOrTheBodyToTheLogAsync()
+    {
+        var gateway = _harness.Create(clock: new FixedTimeProvider(Now));
+        var valid = Sign(PaidEvent, Now);
+
+        await gateway.HandleAsync(CallWith(PaidEvent, valid), CancellationToken.None);
+        await gateway.HandleAsync(CallWith(PaidEvent, "t=1,v1=00"), CancellationToken.None);
+
+        _harness.Log.Messages.Should().NotBeEmpty().And.OnlyContain(message =>
+            !message.Contains(StripeGatewayHarness.WebhookSecret)
+            && !message.Contains("client_reference_id")
+            && !message.Contains(valid));
+    }
+}
