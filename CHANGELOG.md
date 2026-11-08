@@ -6,6 +6,8 @@ All notable changes to this plugin are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-11-08
+
 ### Changed
 
 - The plugin icon is now the official Stripe mark published on stripe.com instead of a single colour glyph.
