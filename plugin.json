@@ -8,6 +8,7 @@
   "type": "Payment",
   "category": "Payment Gateways",
   "color": "#635bff",
+  "tags": ["payments", "cards", "checkout", "refunds", "stripe"],
   "icon": "assets/icon.svg",
   "entryPoint": "Innovayse.Hostpanel.Plugins.Stripe.Application.StripePaymentGateway",
   "sdkVersion": "1.0",
