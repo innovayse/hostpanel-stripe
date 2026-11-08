@@ -12,6 +12,7 @@ All notable changes to this plugin are documented here. The format follows
 
 ### Added
 
+- The release workflow uploads the signed package to the plugin marketplace after the GitHub release, under the official publisher. It needs the `HOSTPANEL_PLUGINS_API_KEY` environment secret and the `HOSTPANEL_PLUGINS_API_URL` variable (organization or repository level, an `innovayse.com` https origin with no path, port or user info) and refuses to run without them. A re-run reuses the existing release and uploads its signed zip, treats an already published version as success only when the sha256 matches, and a manual run with a tag input retries just the upload.
 - Marketplace listing: `tags` in `plugin.json` (payments, cards, checkout, refunds, stripe) and a cover image. The cover is `screenshots/stripe-cover.webp`, which the package carries in its `screenshots` folder so the marketplace shows it; its editable source is `design/stripe-cover.svg`. The package check and the release staging now include it, and `PluginListingTests` pins the tags and the image.
 - `RefundAsync(RefundInstruction)`: the host's `RefundId` is sent to Stripe as the `Idempotency-Key`, so a retried refund cannot refund twice.
 - `IPaymentCancelPlugin`: an open Checkout Session is expired; an expired one answers `AlreadyCancelled`, a completed one `NotCancellable`.
