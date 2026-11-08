@@ -12,6 +12,7 @@ All notable changes to this plugin are documented here. The format follows
 
 ### Added
 
+- Marketplace listing: `tags` in `plugin.json` (payments, cards, checkout, refunds, stripe) and a cover image. The cover is `screenshots/stripe-cover.webp`, which the package carries in its `screenshots` folder so the marketplace shows it; its editable source is `design/stripe-cover.svg`. The package check and the release staging now include it, and `PluginListingTests` pins the tags and the image.
 - `RefundAsync(RefundInstruction)`: the host's `RefundId` is sent to Stripe as the `Idempotency-Key`, so a retried refund cannot refund twice.
 - `IPaymentCancelPlugin`: an open Checkout Session is expired; an expired one answers `AlreadyCancelled`, a completed one `NotCancellable`.
 - The webhook is received through `IPluginEndpoints` on the callback route `/api/plugins/stripe/callback/webhook` (`api.callbacks` and the `endpoints` capability in `plugin.json`): signature check over the raw body, redelivery dropped, plain text `200` or `400`.
