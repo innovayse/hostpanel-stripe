@@ -15,7 +15,7 @@ Published by Innovayse. Card payments through [Stripe Checkout](https://docs.str
 | Capability | How |
 |---|---|
 | Payment | `CreatePaymentAsync` opens a Checkout Session and returns Stripe's hosted page as the redirect. The session id is the gateway order id. |
-| Status | `GetStatusAsync` reads the session. `paid` is paid, an `expired` session is declined, a session Stripe does not know is declined, anything else stays pending. The reported amount and currency let the host refuse a mismatch. |
+| Status | `GetStatusAsync` reads the session. `paid` is paid, an `expired` session is declined, a session Stripe does not know is declined, anything else stays pending. The reported amount and currency let the host refuse a mismatch. A paid session without a positive amount, a currency the plugin offers or the id the host asked for stays pending with a warning. |
 | Refund | `RefundAsync(RefundInstruction)` finds the payment intent of the paid session and refunds it, fully or in part, passing the host's `RefundId` to Stripe as the `Idempotency-Key` (`refund-<RefundId>`), so a retried refund answers the first one instead of refunding twice. The amount is converted with the currency Stripe charged in. |
 | Cancel | `CancelPaymentAsync` expires an open Checkout Session so the payer can no longer pay through it. An already expired session answers `AlreadyCancelled`; a completed or paid one, or one Stripe does not know, answers `NotCancellable` (a refund is the way back). |
 | Webhooks | The plugin receives Stripe's webhook through the host's callback route, verifies the `Stripe-Signature` header (HMAC-SHA256, constant-time compare, five minute tolerance) over the raw body, drops a redelivery and answers `200` or `400` as plain text. See Webhooks below. |

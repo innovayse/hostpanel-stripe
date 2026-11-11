@@ -36,6 +36,15 @@ public sealed class StripePaymentGateway : PaymentGatewayBase, IPaymentCancelPlu
     /// <summary>The page locale that lets Stripe detect the payer's language.</summary>
     private const string AutoLocale = "auto";
 
+    /// <summary>The reason logged when the session Stripe returned is not the session the host asked about.</summary>
+    private const string SessionIdDiffers = "the session id differs from the requested one";
+
+    /// <summary>The reason logged when Stripe states no currency this plugin offers.</summary>
+    private const string CurrencyUnknown = "the paid currency is missing or unknown";
+
+    /// <summary>The reason logged when Stripe states no positive amount.</summary>
+    private const string AmountNotPositive = "the paid amount is missing or not positive";
+
     /// <summary>The raw status reported for a session Stripe does not know.</summary>
     private const string MissingRawStatus = "missing";
 
@@ -154,13 +163,7 @@ public sealed class StripePaymentGateway : PaymentGatewayBase, IPaymentCancelPlu
         var raw = $"{session.Status}/{session.PaymentStatus}".ToLowerInvariant();
         if (session.PaymentStatus == StripePaymentStatus.Paid)
         {
-            var currency = session.Currency;
-            return new GatewayPaymentStatus(
-                GatewayPaymentState.Paid,
-                session.PaymentIntentId ?? session.Id,
-                raw,
-                session.AmountTotal is { } total && currency is not null ? StripeAmount.ToMinorUnits(total, currency) : null,
-                StripeCurrency.TryGetNumeric(currency, out var numeric) ? numeric : null);
+            return PaidStatus(session, raw, gatewayOrderId);
         }
 
         return session.Status == StripeCheckoutStatus.Expired
@@ -282,6 +285,45 @@ public sealed class StripePaymentGateway : PaymentGatewayBase, IPaymentCancelPlu
             ct);
         _logger.LogInformation("Issued Stripe refund {RefundId} for session {SessionId}", refundId, session.Id);
         return refundId;
+    }
+
+    /// <summary>
+    /// Maps a session Stripe says is paid, but only when Stripe states everything the host checks the payment against: the
+    /// session is the one asked about, the currency is one this plugin offers and the amount is positive. The host skips its
+    /// amount and currency check for a value that is missing, so a gap here would settle an invoice for any sum. Anything
+    /// less is pending with a warning, which credits nothing and keeps the payment open for an operator.
+    /// </summary>
+    /// <param name="session">The session as Stripe holds it, with a paid payment status.</param>
+    /// <param name="raw">The raw status text to report.</param>
+    /// <param name="requestedSessionId">The session id the host asked about.</param>
+    /// <returns>The paid status, or a pending one when something the host must check is missing.</returns>
+    private GatewayPaymentStatus PaidStatus(StripeCheckoutSession session, string raw, string requestedSessionId)
+    {
+        var knownCurrency = StripeCurrency.TryGetNumeric(session.Currency, out var numeric);
+        long? amountMinor = session.AmountTotal is { } total && session.Currency is { } code && knownCurrency
+            ? StripeAmount.ToMinorUnits(total, code)
+            : null;
+        string? reason = null;
+        if (!string.Equals(session.Id, requestedSessionId, StringComparison.Ordinal))
+        {
+            reason = SessionIdDiffers;
+        }
+        else if (!knownCurrency)
+        {
+            reason = CurrencyUnknown;
+        }
+        else if (amountMinor is not > 0)
+        {
+            reason = AmountNotPositive;
+        }
+
+        if (reason is not null)
+        {
+            _logger.LogWarning("Stripe Checkout Session {SessionId} is paid but is held as pending: {Reason}", requestedSessionId, reason);
+            return new GatewayPaymentStatus(GatewayPaymentState.Pending, null, raw);
+        }
+
+        return new GatewayPaymentStatus(GatewayPaymentState.Paid, session.PaymentIntentId ?? session.Id, raw, amountMinor, numeric);
     }
 
     /// <summary>Tells what a session that cannot be expired now amounts to as a cancel result.</summary>
