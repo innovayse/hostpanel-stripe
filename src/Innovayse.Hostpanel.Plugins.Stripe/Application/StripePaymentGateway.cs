@@ -299,31 +299,34 @@ public sealed class StripePaymentGateway : PaymentGatewayBase, IPaymentCancelPlu
     /// <returns>The paid status, or a pending one when something the host must check is missing.</returns>
     private GatewayPaymentStatus MapPaidStatus(StripeCheckoutSession session, string raw, string requestedSessionId)
     {
-        var knownCurrency = StripeCurrency.TryGetNumeric(session.Currency, out var numeric);
-        long? amountMinor = session.AmountTotal is { } total && session.Currency is { } code && knownCurrency
-            ? StripeAmount.ToMinorUnits(total, code)
-            : null;
-        string? reason = null;
         if (!string.Equals(session.Id, requestedSessionId, StringComparison.Ordinal))
         {
-            reason = SessionIdDiffers;
-        }
-        else if (!knownCurrency)
-        {
-            reason = CurrencyUnknown;
-        }
-        else if (amountMinor is not > 0)
-        {
-            reason = AmountNotPositive;
+            return Hold(raw, requestedSessionId, SessionIdDiffers);
         }
 
-        if (reason is not null)
+        if (session.Currency is not { } code || !StripeCurrency.TryGetNumeric(code, out var numeric))
         {
-            _logger.LogWarning("Stripe Checkout Session {SessionId} is paid but is held as pending: {Reason}", requestedSessionId, reason);
-            return new GatewayPaymentStatus(GatewayPaymentState.Pending, null, raw);
+            return Hold(raw, requestedSessionId, CurrencyUnknown);
+        }
+
+        var amountMinor = session.AmountTotal is { } total ? StripeAmount.ToMinorUnits(total, code) : null;
+        if (amountMinor is not > 0)
+        {
+            return Hold(raw, requestedSessionId, AmountNotPositive);
         }
 
         return new GatewayPaymentStatus(GatewayPaymentState.Paid, session.PaymentIntentId ?? session.Id, raw, amountMinor, numeric);
+    }
+
+    /// <summary>Answers pending for a session that is paid on Stripe but cannot be reported as paid, and logs why.</summary>
+    /// <param name="raw">The raw status text to report.</param>
+    /// <param name="requestedSessionId">The session id the host asked about.</param>
+    /// <param name="reason">The fixed reason, never text taken from Stripe's answer.</param>
+    /// <returns>The pending status.</returns>
+    private GatewayPaymentStatus Hold(string raw, string requestedSessionId, string reason)
+    {
+        _logger.LogWarning("Stripe Checkout Session {SessionId} is paid but is held as pending: {Reason}", requestedSessionId, reason);
+        return new GatewayPaymentStatus(GatewayPaymentState.Pending, null, raw);
     }
 
     /// <summary>Tells what a session that cannot be expired now amounts to as a cancel result.</summary>
