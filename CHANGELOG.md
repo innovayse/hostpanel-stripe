@@ -6,7 +6,7 @@ All notable changes to this plugin are documented here. The format follows
 
 ## [Unreleased]
 
-## [1.0.3] - 2026-11-11
+## [1.0.3] - 2026-11-12
 
 ### Fixed
 

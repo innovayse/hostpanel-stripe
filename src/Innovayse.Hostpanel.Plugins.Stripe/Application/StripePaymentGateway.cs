@@ -163,7 +163,7 @@ public sealed class StripePaymentGateway : PaymentGatewayBase, IPaymentCancelPlu
         var raw = $"{session.Status}/{session.PaymentStatus}".ToLowerInvariant();
         if (session.PaymentStatus == StripePaymentStatus.Paid)
         {
-            return PaidStatus(session, raw, gatewayOrderId);
+            return MapPaidStatus(session, raw, gatewayOrderId);
         }
 
         return session.Status == StripeCheckoutStatus.Expired
@@ -297,7 +297,7 @@ public sealed class StripePaymentGateway : PaymentGatewayBase, IPaymentCancelPlu
     /// <param name="raw">The raw status text to report.</param>
     /// <param name="requestedSessionId">The session id the host asked about.</param>
     /// <returns>The paid status, or a pending one when something the host must check is missing.</returns>
-    private GatewayPaymentStatus PaidStatus(StripeCheckoutSession session, string raw, string requestedSessionId)
+    private GatewayPaymentStatus MapPaidStatus(StripeCheckoutSession session, string raw, string requestedSessionId)
     {
         var knownCurrency = StripeCurrency.TryGetNumeric(session.Currency, out var numeric);
         long? amountMinor = session.AmountTotal is { } total && session.Currency is { } code && knownCurrency
