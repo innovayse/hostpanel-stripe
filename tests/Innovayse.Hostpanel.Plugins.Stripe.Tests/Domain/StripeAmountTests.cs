@@ -88,4 +88,16 @@ public sealed class StripeAmountTests
     {
         StripeAmount.ToMinorUnits(stripeAmount, currency).Should().Be(expected);
     }
+
+    /// <summary>An amount of ISK or UGX that is not a whole multiple of 100 is unknown, never rounded.</summary>
+    /// <param name="stripeAmount">The amount in Stripe's units.</param>
+    /// <param name="currency">The currency.</param>
+    [Theory]
+    [InlineData(150050, "isk")]
+    [InlineData(1, "ugx")]
+    [InlineData(-150050, "ISK")]
+    public void ToMinorUnits_ReturnsNullForARemainderOnAHundredthsCurrency(long stripeAmount, string currency)
+    {
+        StripeAmount.ToMinorUnits(stripeAmount, currency).Should().BeNull();
+    }
 }

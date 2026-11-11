@@ -52,6 +52,29 @@ public sealed class StripeWebhookHandlerTests
         });
     }
 
+    /// <summary>An ISK amount that is not a whole multiple of 100 is reported with no amount, never rounded, so the host cannot credit it.</summary>
+    [Fact]
+    public void Handle_ReadsNoAmountForAnIskAmountThatIsNotAMultipleOf100()
+    {
+        var outcome = Receive(
+            """{"id":"evt_3","type":"checkout.session.completed","data":{"object":{"id":"cs_1","payment_status":"paid","payment_intent":"pi_1","client_reference_id":"INV7-1","amount_total":150050,"currency":"isk"}}}""");
+
+        outcome.Kind.Should().Be(StripeEventKind.SessionPaid);
+        outcome.AmountMinor.Should().BeNull();
+        outcome.Currency.Should().Be("352");
+    }
+
+    /// <summary>A refunded ISK amount that is not a whole multiple of 100 is reported with no amount, never rounded.</summary>
+    [Fact]
+    public void Handle_ReadsNoRefundedAmountForAnIskAmountThatIsNotAMultipleOf100()
+    {
+        var outcome = Receive(
+            """{"id":"evt_4","type":"charge.refunded","data":{"object":{"payment_intent":"pi_1","amount_refunded":150050,"currency":"isk"}}}""");
+
+        outcome.Kind.Should().Be(StripeEventKind.ChargeRefunded);
+        outcome.AmountMinor.Should().BeNull();
+    }
+
     /// <summary>A completed session whose money is still on its way is pending, not paid.</summary>
     [Fact]
     public void Handle_ReadsACompletedButUnpaidSessionAsPending()

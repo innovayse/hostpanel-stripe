@@ -66,11 +66,17 @@ internal static class StripeAmount
     /// <summary>Converts an integer amount Stripe reported to ISO 4217 minor units, as the host compares it with an invoice.</summary>
     /// <param name="stripeAmount">The amount in Stripe's units.</param>
     /// <param name="currency">The ISO 4217 alpha code, any case.</param>
-    /// <returns>The amount in ISO 4217 minor units.</returns>
-    public static long ToMinorUnits(long stripeAmount, string currency)
+    /// <returns>
+    /// The amount in ISO 4217 minor units, or <see langword="null"/> when a two-decimal-on-Stripe currency (ISK, UGX)
+    /// reports an amount that is not a whole multiple of 100: it is never rounded, a rounded sum is not the sum Stripe took.
+    /// </returns>
+    public static long? ToMinorUnits(long stripeAmount, string currency)
     {
-        return TwoDecimalOnStripe.Contains(currency)
-            ? (long)Math.Round(stripeAmount / (decimal)TwoDecimalFactor, MidpointRounding.AwayFromZero)
-            : stripeAmount;
+        if (!TwoDecimalOnStripe.Contains(currency))
+        {
+            return stripeAmount;
+        }
+
+        return stripeAmount % TwoDecimalFactor == 0 ? stripeAmount / TwoDecimalFactor : null;
     }
 }

@@ -287,6 +287,58 @@ public sealed class StripePaymentGatewayTests
         status.Currency.Should().Be("352");
     }
 
+    /// <summary>
+    /// A session Stripe calls paid without a positive amount, without a currency the plugin offers, or under another
+    /// session id is held as pending with a warning, so the host never settles an invoice on an unchecked sum.
+    /// </summary>
+    /// <param name="body">The Checkout Session body Stripe answers with.</param>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Theory]
+    [InlineData("""{"id":"cs_test_1","status":"complete","payment_status":"paid","payment_intent":"pi_1","currency":"usd"}""")]
+    [InlineData("""{"id":"cs_test_1","status":"complete","payment_status":"paid","payment_intent":"pi_1","amount_total":0,"currency":"usd"}""")]
+    [InlineData("""{"id":"cs_test_1","status":"complete","payment_status":"paid","payment_intent":"pi_1","amount_total":1001}""")]
+    [InlineData("""{"id":"cs_test_1","status":"complete","payment_status":"paid","payment_intent":"pi_1","amount_total":1001,"currency":"xxx"}""")]
+    [InlineData("""{"id":"cs_test_1","status":"complete","payment_status":"paid","payment_intent":"pi_1","amount_total":-1001,"currency":"usd"}""")]
+    [InlineData("""{"id":"cs_test_1","status":"complete","payment_status":"paid","payment_intent":"pi_1","amount_total":150050,"currency":"isk"}""")]
+    [InlineData("""{"id":"cs_test_2","status":"complete","payment_status":"paid","payment_intent":"pi_1","amount_total":1001,"currency":"usd"}""")]
+    public async Task GetStatusAsync_HoldsAPaidSessionAsPendingWhenWhatTheHostChecksIsMissingAsync(string body)
+    {
+        _stripe.Enqueue(body);
+
+        var status = await CreateGateway().GetStatusAsync("cs_test_1", CancellationToken.None);
+
+        status.State.Should().Be(GatewayPaymentState.Pending);
+        status.TransactionId.Should().BeNull();
+        status.AmountMinor.Should().BeNull();
+        status.Currency.Should().BeNull();
+        _logger.Messages.Should().ContainSingle(message => message.Contains("held as pending"));
+    }
+
+    /// <summary>A session Stripe answers without an id is not a session: the read fails and nothing is reported as paid.</summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task GetStatusAsync_RaisesForASessionWithoutAnIdAsync()
+    {
+        _stripe.Enqueue("""{"status":"complete","payment_status":"paid","payment_intent":"pi_1","amount_total":1001,"currency":"usd"}""");
+
+        var act = () => CreateGateway().GetStatusAsync("cs_test_1", CancellationToken.None);
+
+        await act.Should().ThrowAsync<StripeApiException>();
+    }
+
+    /// <summary>A valid paid session is reported as paid and logs no warning.</summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task GetStatusAsync_LogsNoWarningForAValidPaidSessionAsync()
+    {
+        _stripe.Enqueue(PaidSession);
+
+        var status = await CreateGateway().GetStatusAsync("cs_test_1", CancellationToken.None);
+
+        status.State.Should().Be(GatewayPaymentState.Paid);
+        _logger.Messages.Should().NotContain(message => message.Contains("held as pending"));
+    }
+
     /// <summary>An open unpaid session is pending, and an expired one is declined.</summary>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Fact]

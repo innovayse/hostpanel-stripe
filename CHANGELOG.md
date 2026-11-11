@@ -6,6 +6,12 @@ All notable changes to this plugin are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.0.3] - 2026-11-12
+
+### Fixed
+
+- A session Stripe calls paid is reported as paid only when Stripe states a positive amount in a currency the plugin offers and the session is the one the host asked about. Otherwise the payment stays pending and a warning is logged, so the host never settles an invoice on an amount or currency it cannot check.
+
 ## [1.0.2] - 2026-11-11
 
 ### Added
