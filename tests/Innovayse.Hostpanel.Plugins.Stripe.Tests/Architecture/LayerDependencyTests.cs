@@ -52,7 +52,9 @@ public sealed class LayerDependencyTests
         referenced.Should().Contain(typeof(IStripeApi));
     }
 
-    /// <summary>The stored credential client names the port it implements, so its calls reach the use cases only through it.</summary>
+    /// <summary>
+    /// The stored credential client names the port it implements, so its calls reach the use cases only through it.
+    /// </summary>
     [Fact]
     public void Scan_SeesTheStoredClientsReferenceToItsPort()
     {

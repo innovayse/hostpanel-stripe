@@ -28,12 +28,6 @@ internal static class StripePaymentIntentReader
     /// <summary>Stripe's <c>status</c> text for an intent that took the money or stored the method.</summary>
     private const string SucceededText = "succeeded";
 
-    /// <summary>Stripe's error code for an issuer that wants the payer to authenticate.</summary>
-    private const string AuthenticationRequiredText = "authentication_required";
-
-    /// <summary>Stripe's error code for a card the issuer declined.</summary>
-    private const string CardDeclinedText = "card_declined";
-
     /// <summary>Reads an intent out of a Stripe response body.</summary>
     /// <param name="element">The PaymentIntent object.</param>
     /// <param name="error">
@@ -48,6 +42,10 @@ internal static class StripePaymentIntentReader
         var ownError = StripeJson.Object(element, StripeFields.LastPaymentError);
         var failure = error.ValueKind == JsonValueKind.Object ? error : ownError;
         var code = StripeErrorCodes.Read(StripeJson.String(failure, StripeFields.Code));
+        var declineCode = StripeErrorCodes.Read(StripeJson.String(failure, StripeFields.DeclineCode));
+        var reason = failure.ValueKind == JsonValueKind.Object
+            ? StripeRefusalCodes.Classify(code, declineCode)
+            : StripePaymentError.None;
         var redirect = StripeJson.Object(
             StripeJson.Object(element, StripeFields.NextAction), StripeFields.RedirectToUrl);
         return new StripePaymentIntent(
@@ -57,7 +55,7 @@ internal static class StripePaymentIntentReader
             StripeJson.String(element, StripeFields.Currency),
             StripeJson.String(element, StripeFields.Customer),
             StripeJson.String(StripeJson.Object(element, StripeFields.Metadata), StripeFields.ChargeKeyMeta),
-            ParseError(failure.ValueKind == JsonValueKind.Object, code),
+            reason,
             code,
             StripeJson.String(redirect, StripeFields.Url));
     }
@@ -86,26 +84,4 @@ internal static class StripePaymentIntentReader
         SucceededText => StripeIntentStatus.Succeeded,
         _ => StripeIntentStatus.Unknown,
     };
-
-    /// <summary>Maps Stripe's error code to the reason the plugin acts on.</summary>
-    /// <param name="present">Whether Stripe sent an error object at all.</param>
-    /// <param name="code">The error code when it is a plain word, or null.</param>
-    /// <returns>
-    /// <see cref="StripePaymentError.None"/> without an error object; otherwise the reason the code names, with any
-    /// other code, or none, a refusal.
-    /// </returns>
-    internal static StripePaymentError ParseError(bool present, string? code)
-    {
-        if (!present)
-        {
-            return StripePaymentError.None;
-        }
-
-        return code switch
-        {
-            AuthenticationRequiredText => StripePaymentError.AuthenticationRequired,
-            CardDeclinedText => StripePaymentError.CardDeclined,
-            _ => StripePaymentError.OtherRefusal,
-        };
-    }
 }

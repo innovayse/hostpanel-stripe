@@ -41,7 +41,9 @@ public sealed class StubStripeHandler : HttpMessageHandler
         _replies.Enqueue(new Reply(HttpStatusCode.OK, string.Empty, failure, null, null, false));
     }
 
-    /// <summary>Queues a reply with the given content, for a body of unknown or misstated length or one that breaks.</summary>
+    /// <summary>
+    /// Queues a reply with the given content, for a body of unknown or misstated length or one that breaks.
+    /// </summary>
     /// <param name="content">The content to answer; it can be read once.</param>
     public void EnqueueContent(HttpContent content)
     {
@@ -105,7 +107,9 @@ public sealed class StubStripeHandler : HttpMessageHandler
     /// <param name="Body">The body text, used when <paramref name="Content"/> is null.</param>
     /// <param name="Failure">The exception to raise instead of answering, or null.</param>
     /// <param name="Content">The content to answer, or null to answer <paramref name="Body"/>.</param>
-    /// <param name="FinalUri">The address the answer says it came from, or null for the address that was called.</param>
+    /// <param name="FinalUri">
+    /// The address the answer says it came from, or null for the address that was called.
+    /// </param>
     /// <param name="Hangs">Whether the request waits until it is cancelled instead of being answered.</param>
     private sealed record Reply(
         HttpStatusCode Status,

@@ -22,10 +22,15 @@ internal static class StripeIdempotency
     /// <summary>The prefix that tells the key of an authentication step from the key of the charge before it.</summary>
     private const string AuthenticationPrefix = "authenticate-";
 
-    /// <summary>The separator between the fields that are hashed; no field can contain it, so two different sets never hash alike by concatenation.</summary>
+    /// <summary>
+    /// The separator between the fields that are hashed; no field can contain it, so two different sets never hash
+    /// alike by concatenation.
+    /// </summary>
     private const char FieldSeparator = '\n';
 
-    /// <summary>How many hex characters of the digest are kept; 16 is 64 bits, far past any chance of two live orders meeting.</summary>
+    /// <summary>
+    /// How many hex characters of the digest are kept; 16 is 64 bits, far past any chance of two live orders meeting.
+    /// </summary>
     private const int DigestLength = 16;
 
     /// <summary>

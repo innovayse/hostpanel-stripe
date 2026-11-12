@@ -1,9 +1,9 @@
 namespace Innovayse.Hostpanel.Plugins.Stripe.Domain.Enums;
 
 /// <summary>
-/// The reason Stripe gives for a payment attempt that did not go through, read from <c>error.code</c> of a refused
-/// call or <c>last_payment_error.code</c> of an intent. Only the two reasons the plugin acts on differently have their
-/// own value; any other code is a refusal.
+/// What a payment attempt that did not go through means for the charge, decided from <c>error.code</c> and
+/// <c>error.decline_code</c> of a refused call or <c>last_payment_error</c> of an intent through the documented codes
+/// in <see cref="StripeRefusalCodes"/>. A code outside those tables is never read as a refusal.
 /// </summary>
 internal enum StripePaymentError
 {
@@ -11,16 +11,23 @@ internal enum StripePaymentError
     None = 1,
 
     /// <summary>
-    /// The issuer wants the payer to authenticate (<c>authentication_required</c>), so an off session charge cannot
-    /// finish.
+    /// The issuer wants the payer to authenticate (<c>authentication_required</c> or
+    /// <c>authentication_not_handled</c>), so an off session charge cannot finish.
     /// </summary>
     AuthenticationRequired = 2,
 
-    /// <summary>The issuer declined the card (<c>card_declined</c>).</summary>
-    CardDeclined = 3,
+    /// <summary>A refusal Stripe documents as final: the same attempt is never retried.</summary>
+    Declined = 3,
 
     /// <summary>
-    /// Stripe or the issuer refused for another reason, for example an expired card or a failed authentication.
+    /// A failure Stripe documents as passing, for example <c>processing_error</c> or <c>try_again_later</c>: the charge
+    /// is not settled either way.
     /// </summary>
-    OtherRefusal = 4,
+    Retryable = 4,
+
+    /// <summary>
+    /// An error object with a code the documented tables do not hold, or none: what happened is not known, so it is
+    /// neither a refusal nor a success.
+    /// </summary>
+    Unrecognized = 5,
 }

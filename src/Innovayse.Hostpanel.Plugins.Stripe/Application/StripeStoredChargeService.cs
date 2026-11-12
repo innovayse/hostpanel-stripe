@@ -2,6 +2,7 @@ using Hostpanel.Sdk.Plugins.Enums;
 using Hostpanel.Sdk.Plugins.StoredCredentials;
 using Innovayse.Hostpanel.Plugins.Stripe.Application.Interfaces;
 using Innovayse.Hostpanel.Plugins.Stripe.Domain;
+using Innovayse.Hostpanel.Plugins.Stripe.Domain.Enums;
 using Microsoft.Extensions.Logging;
 
 namespace Innovayse.Hostpanel.Plugins.Stripe.Application;
@@ -59,7 +60,8 @@ internal sealed class StripeStoredChargeService
     /// The amount is not above zero, or cannot be written in Stripe's units.
     /// </exception>
     /// <exception cref="StripeApiException">
-    /// Stripe failed for a reason other than the card, so it is unknown whether money moved.
+    /// Stripe failed for a reason other than the card, the customer has more intents than the lookup of the key reads,
+    /// or the attempt failed with a code the plugin does not know, so it is unknown whether money moved.
     /// </exception>
     public async Task<StoredChargeResult> ChargeAsync(StoredChargeInstruction instruction, CancellationToken ct)
     {
@@ -67,17 +69,19 @@ internal sealed class StripeStoredChargeService
         var currency = Validate(instruction);
         var amount = StripeAmount.ToStripe(instruction.AmountMinor, currency);
 
+        // The key is looked up before anything is posted. Stripe forgets an Idempotency-Key after 24 hours, so a repeat
+        // of an attempt that came later would create a second intent and charge twice; the key kept in the intent's
+        // metadata does not expire. It also answers a repeat after the card was removed, which must not turn a taken
+        // payment into a decline.
+        var earlier = await FindIntentAsync(instruction.CustomerRef, instruction.IdempotencyKey, ct);
+        if (earlier is not null)
+        {
+            return await ResolveAsync(earlier, instruction, ct);
+        }
+
         var method = await StripeAttachedMethod.FindAsync(_api, instruction.CustomerRef, instruction.MethodRef, ct);
         if (method is null || !method.IsCard)
         {
-            // The card may have been removed after an earlier call with this key charged it; that charge still stands,
-            // and a repeat has to answer it, not decline.
-            var earlier = await FindIntentAsync(instruction.CustomerRef, instruction.IdempotencyKey, ct);
-            if (earlier is not null)
-            {
-                return await ResolveAsync(earlier, instruction, ct);
-            }
-
             _logger.LogWarning(
                 "Stripe payment method {MethodId} is not a card of the customer; nothing was charged",
                 instruction.MethodRef);
@@ -106,8 +110,10 @@ internal sealed class StripeStoredChargeService
     /// payer answers action required with the page, or without one while the page is not yet opened.
     /// </returns>
     /// <exception cref="ArgumentException">An id or the key is unusable.</exception>
-    /// <exception cref="InvalidOperationException">The customer has more intents than the lookup reads.</exception>
-    /// <exception cref="StripeApiException">Stripe failed, so the lookup cannot be answered.</exception>
+    /// <exception cref="StripeApiException">
+    /// Stripe failed, the customer has more intents than the lookup reads, or the charge failed with a code the plugin
+    /// does not know, so the lookup cannot be answered.
+    /// </exception>
     public async Task<StoredChargeLookup> FindChargeAsync(
         string customerRef, string idempotencyKey, CancellationToken ct)
     {
@@ -237,8 +243,9 @@ internal sealed class StripeStoredChargeService
     /// <param name="idempotencyKey">The host's key.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>The intent, or null when the whole list holds none for the key.</returns>
-    /// <exception cref="InvalidOperationException">
-    /// The list is longer than the lookup reads, so the absence of the key cannot be trusted.
+    /// <exception cref="StripeApiException">
+    /// Stripe failed, or the list is longer than the lookup reads (<see cref="StripeFailureKind.LookupIncomplete"/>),
+    /// so the absence of the key cannot be trusted.
     /// </exception>
     private async Task<StripePaymentIntent?> FindIntentAsync(
         string customerRef, string idempotencyKey, CancellationToken ct)
@@ -262,7 +269,7 @@ internal sealed class StripeStoredChargeService
             after = intents.Items.Last().Id;
         }
 
-        throw new InvalidOperationException("The customer has more payment intents than the lookup reads.");
+        throw StripeApiException.LookupIncomplete();
     }
 
     /// <summary>Refuses an intent that is not the charge asked about: another id shape, customer or key.</summary>

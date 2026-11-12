@@ -13,17 +13,14 @@ namespace Innovayse.Hostpanel.Plugins.Stripe.Application;
 /// </summary>
 internal static class StripeChargeMapper
 {
-    /// <summary>The reason logged when Stripe states no currency this plugin offers.</summary>
-    private const string CurrencyUnknown = "the received currency is missing or unknown";
-
-    /// <summary>The reason logged when Stripe states no positive amount.</summary>
-    private const string AmountNotPositive = "the received amount is missing or not positive";
-
     /// <summary>The reason logged when the intent waits for the payer but names no page to send the payer to.</summary>
     private const string NoActionPage = "the intent waits for the payer and names no https page";
 
     /// <summary>The reason logged when the intent awaits a method and states why its last attempt failed.</summary>
     private const string NoReason = "the intent awaits a method and states no reason";
+
+    /// <summary>The reason logged when the last attempt failed for a reason Stripe documents as passing.</summary>
+    private const string RetryableFailure = "the last attempt failed for a reason that can pass";
 
     /// <summary>The reason logged when the intent is in a state this plugin does not settle on.</summary>
     private const string StateUnknown = "the intent is in a state this plugin does not know";
@@ -41,6 +38,7 @@ internal static class StripeChargeMapper
     /// The result. An intent that waits for the payer to authenticate without naming a page is
     /// <see cref="StoredChargeOutcome.ActionRequired"/> with no address, which the caller completes.
     /// </returns>
+    /// <exception cref="StripeApiException">The attempt failed with a code the plugin does not know.</exception>
     /// <exception cref="ArgumentOutOfRangeException">The intent has a status this mapping does not cover.</exception>
     public static StoredChargeResult Map(StripePaymentIntent intent, ILogger logger)
     {
@@ -64,18 +62,13 @@ internal static class StripeChargeMapper
     /// <returns>Succeeded with the amount and currency Stripe states, or pending when either is missing.</returns>
     private static StoredChargeResult Succeeded(StripePaymentIntent intent, ILogger logger)
     {
-        if (intent.Currency is not { } code || !StripeCurrency.TryGetNumeric(code, out var numeric))
+        if (!StripeReceivedMoney.TryRead(intent.Currency, intent.AmountReceived, out var money, out var rejection))
         {
-            return Hold(intent, logger, CurrencyUnknown);
+            return Hold(intent, logger, rejection);
         }
 
-        var amountMinor = intent.AmountReceived is { } received ? StripeAmount.ToMinorUnits(received, code) : null;
-        if (amountMinor is not > 0)
-        {
-            return Hold(intent, logger, AmountNotPositive);
-        }
-
-        return new StoredChargeResult(StoredChargeOutcome.Succeeded, intent.Id, amountMinor, numeric, null);
+        return new StoredChargeResult(
+            StoredChargeOutcome.Succeeded, intent.Id, money.AmountMinor, money.CurrencyNumeric, null);
     }
 
     /// <summary>Maps an intent that waits for the payer to authenticate.</summary>
@@ -96,9 +89,12 @@ internal static class StripeChargeMapper
     /// <param name="intent">The intent.</param>
     /// <param name="logger">Receives the line about a refusal, or the warning when the intent is held.</param>
     /// <returns>
-    /// Action required without a page when the issuer wants the payer to authenticate; declined for any refusal;
-    /// pending when Stripe states no reason.
+    /// Action required without a page when the issuer wants the payer to authenticate; declined for a refusal Stripe
+    /// documents as final; pending when Stripe states no reason or one that passes.
     /// </returns>
+    /// <exception cref="StripeApiException">
+    /// Stripe states a reason the plugin does not know, so it is unknown whether the charge was refused.
+    /// </exception>
     /// <exception cref="ArgumentOutOfRangeException">The intent has a reason this mapping does not cover.</exception>
     private static StoredChargeResult AfterAttempt(StripePaymentIntent intent, ILogger logger)
     {
@@ -108,8 +104,11 @@ internal static class StripeChargeMapper
                 return Hold(intent, logger, NoReason);
             case StripePaymentError.AuthenticationRequired:
                 return new StoredChargeResult(StoredChargeOutcome.ActionRequired, null, null, null, null);
-            case StripePaymentError.CardDeclined:
-            case StripePaymentError.OtherRefusal:
+            case StripePaymentError.Retryable:
+                return Hold(intent, logger, RetryableFailure);
+            case StripePaymentError.Unrecognized:
+                throw StripeApiException.UnrecognizedRefusal(intent.ErrorCode);
+            case StripePaymentError.Declined:
                 logger.LogInformation(
                     "Stripe refused payment intent {IntentId}: {Reason}", intent.Id, intent.ErrorCode ?? "unspecified");
                 return Declined;

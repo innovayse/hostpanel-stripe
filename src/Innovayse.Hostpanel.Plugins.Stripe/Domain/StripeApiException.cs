@@ -14,10 +14,16 @@ public sealed class StripeApiException : Exception
     /// <summary>Initializes a new instance of the <see cref="StripeApiException"/> class.</summary>
     /// <param name="kind">Why the call failed.</param>
     /// <param name="httpStatus">The HTTP status Stripe answered with; 0 when there was no answer.</param>
-    /// <param name="errorType">Stripe's <c>error.type</c>, for example <c>invalid_request_error</c>; null when the body had none.</param>
-    /// <param name="errorCode">Stripe's <c>error.code</c>, for example <c>resource_missing</c>; null when the body had none.</param>
+    /// <param name="errorType">
+    /// Stripe's <c>error.type</c>, for example <c>invalid_request_error</c>; null when the body had none.
+    /// </param>
+    /// <param name="errorCode">
+    /// Stripe's <c>error.code</c>, for example <c>resource_missing</c>; null when the body had none.
+    /// </param>
     internal StripeApiException(StripeFailureKind kind, int httpStatus, string? errorType, string? errorCode)
-        : base($"Stripe call failed: {kind}, status {httpStatus} (type {errorType ?? "unknown"}, code {errorCode ?? "none"}).")
+        : base(
+            $"Stripe call failed: {kind}, status {httpStatus} "
+            + $"(type {errorType ?? "unknown"}, code {errorCode ?? "none"}).")
     {
         Kind = kind;
         HttpStatus = httpStatus;
@@ -48,5 +54,31 @@ public sealed class StripeApiException : Exception
     {
         return new StripeApiException(
             StripeFailureKind.InvalidResponse, httpStatus, StripeErrorTypes.InvalidResponse, null);
+    }
+
+    /// <summary>
+    /// Creates the failure for a lookup that read as many pages as it is allowed to without reaching the end of the
+    /// list, so it cannot say that nothing was found.
+    /// </summary>
+    /// <returns>The failure.</returns>
+    internal static StripeApiException LookupIncomplete()
+    {
+        return new StripeApiException(
+            StripeFailureKind.LookupIncomplete, StripeErrorTypes.NoStatus, StripeErrorTypes.LookupIncomplete, null);
+    }
+
+    /// <summary>
+    /// Creates the failure for an attempt that failed with a code the plugin does not know, so the charge is neither
+    /// refused nor settled as far as the plugin can tell.
+    /// </summary>
+    /// <param name="errorCode">Stripe's code when it is a plain word; otherwise null.</param>
+    /// <returns>The failure.</returns>
+    internal static StripeApiException UnrecognizedRefusal(string? errorCode)
+    {
+        return new StripeApiException(
+            StripeFailureKind.UnrecognizedRefusal,
+            StripeErrorTypes.NoStatus,
+            StripeErrorTypes.UnrecognizedRefusal,
+            errorCode);
     }
 }

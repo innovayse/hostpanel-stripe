@@ -45,6 +45,9 @@ internal static class StripeFields
     /// <summary>The machine readable code inside an error.</summary>
     public const string Code = "code";
 
+    /// <summary>The issuer's reason inside a card error.</summary>
+    public const string DeclineCode = "decline_code";
+
     /// <summary>The customer an object belongs to.</summary>
     public const string Customer = "customer";
 

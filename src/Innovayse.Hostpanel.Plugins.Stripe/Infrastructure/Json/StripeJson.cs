@@ -8,7 +8,9 @@ internal static class StripeJson
     /// <summary>Reads the <c>id</c> member of an object that must have one.</summary>
     /// <param name="element">The object to read from.</param>
     /// <returns>The id.</returns>
-    /// <exception cref="JsonException">The object has no string <c>id</c>, so it is not the object the call promises.</exception>
+    /// <exception cref="JsonException">
+    /// The object has no string <c>id</c>, so it is not the object the call promises.
+    /// </exception>
     public static string RequiredId(JsonElement element)
     {
         return String(element, StripeFields.Id) ?? throw new JsonException("The Stripe response has no id.");

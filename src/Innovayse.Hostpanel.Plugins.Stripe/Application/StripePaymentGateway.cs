@@ -20,12 +20,13 @@ namespace Innovayse.Hostpanel.Plugins.Stripe.Application;
 /// <see cref="GetStatusAsync"/>. This is the entry point named in <c>plugin.json</c>: it holds the payment use cases
 /// (create, status, refund, cancel) against <see cref="IStripeApi"/> and is the one place that composes the
 /// Infrastructure client, since the host builds the plugin from its configuration. It also keeps cards at Stripe and
-/// charges them without the payer present (<see cref="IStoredCredentialPlugin"/>), through <see cref="IStripeStoredApi"/>
-/// and the two services that hold those use cases. It also answers the Stripe webhook
-/// the host forwards to the callback route declared in <c>plugin.json</c> (<see cref="IPluginEndpoints"/>). Configured
-/// from the admin Integrations page via <c>integration:stripe:*</c> settings.
+/// charges them without the payer present (<see cref="IStoredCredentialPlugin"/>), through
+/// <see cref="IStripeStoredApi"/> and the two services that hold those use cases. It also answers the Stripe webhook
+/// the host forwards to the callback route declared in <c>plugin.json</c> (<see cref="IPluginEndpoints"/>).
+/// Configured from the admin Integrations page via <c>integration:stripe:*</c> settings.
 /// </summary>
-public sealed class StripePaymentGateway : PaymentGatewayBase, IPaymentCancelPlugin, IStoredCredentialPlugin, IPluginEndpoints
+public sealed class StripePaymentGateway
+    : PaymentGatewayBase, IPaymentCancelPlugin, IStoredCredentialPlugin, IPluginEndpoints
 {
     /// <summary>The plugin id as declared in plugin.json.</summary>
     public const string PluginId = "stripe";
@@ -41,12 +42,6 @@ public sealed class StripePaymentGateway : PaymentGatewayBase, IPaymentCancelPlu
 
     /// <summary>The reason logged when the session Stripe returned is not the session the host asked about.</summary>
     private const string SessionIdDiffers = "the session id differs from the requested one";
-
-    /// <summary>The reason logged when Stripe states no currency this plugin offers.</summary>
-    private const string CurrencyUnknown = "the paid currency is missing or unknown";
-
-    /// <summary>The reason logged when Stripe states no positive amount.</summary>
-    private const string AmountNotPositive = "the paid amount is missing or not positive";
 
     /// <summary>The raw status reported for a session Stripe does not know.</summary>
     private const string MissingRawStatus = "missing";
@@ -254,12 +249,14 @@ public sealed class StripePaymentGateway : PaymentGatewayBase, IPaymentCancelPlu
         ArgumentNullException.ThrowIfNull(call);
 
         // The secret is read per call, since the admin may change it while the plugin is loaded.
-        var endpoint = new StripeWebhookEndpoint(GetConfig(StripeConfigKeys.WebhookSecret), new StripeEventReader(), _clock, _logger);
+        var endpoint = new StripeWebhookEndpoint(
+            GetConfig(StripeConfigKeys.WebhookSecret), new StripeEventReader(), _clock, _logger);
         return await endpoint.HandleAsync(call, ct);
     }
 
     /// <inheritdoc/>
-    public async Task<CredentialCustomerResult> EnsureCustomerAsync(CredentialCustomerContext context, CancellationToken ct)
+    public async Task<CredentialCustomerResult> EnsureCustomerAsync(
+        CredentialCustomerContext context, CancellationToken ct)
     {
         return await CreateSavedMethodService().EnsureCustomerAsync(context, ct);
     }
@@ -292,7 +289,8 @@ public sealed class StripePaymentGateway : PaymentGatewayBase, IPaymentCancelPlu
     }
 
     /// <inheritdoc/>
-    public async Task<StoredChargeLookup> FindChargeAsync(string customerRef, string idempotencyKey, CancellationToken ct)
+    public async Task<StoredChargeLookup> FindChargeAsync(
+        string customerRef, string idempotencyKey, CancellationToken ct)
     {
         return await CreateChargeService().FindChargeAsync(customerRef, idempotencyKey, ct);
     }
@@ -364,18 +362,17 @@ public sealed class StripePaymentGateway : PaymentGatewayBase, IPaymentCancelPlu
             return Hold(raw, requestedSessionId, SessionIdDiffers);
         }
 
-        if (session.Currency is not { } code || !StripeCurrency.TryGetNumeric(code, out var numeric))
+        if (!StripeReceivedMoney.TryRead(session.Currency, session.AmountTotal, out var money, out var rejection))
         {
-            return Hold(raw, requestedSessionId, CurrencyUnknown);
+            return Hold(raw, requestedSessionId, rejection);
         }
 
-        var amountMinor = session.AmountTotal is { } total ? StripeAmount.ToMinorUnits(total, code) : null;
-        if (amountMinor is not > 0)
-        {
-            return Hold(raw, requestedSessionId, AmountNotPositive);
-        }
-
-        return new GatewayPaymentStatus(GatewayPaymentState.Paid, session.PaymentIntentId ?? session.Id, raw, amountMinor, numeric);
+        return new GatewayPaymentStatus(
+            GatewayPaymentState.Paid,
+            session.PaymentIntentId ?? session.Id,
+            raw,
+            money.AmountMinor,
+            money.CurrencyNumeric);
     }
 
     /// <summary>Answers pending for a session that is paid on Stripe but cannot be reported as paid, and logs why.</summary>
@@ -409,7 +406,9 @@ public sealed class StripePaymentGateway : PaymentGatewayBase, IPaymentCancelPlu
 
     /// <summary>Builds the Stripe Checkout and refund client from the saved secret key.</summary>
     /// <returns>The Stripe API port, implemented by the Infrastructure client.</returns>
-    /// <exception cref="InvalidOperationException">The secret key is not set, or is not a secret or restricted key.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// The secret key is not set, or is not a secret or restricted key.
+    /// </exception>
     private IStripeApi CreateClient()
     {
         return new StripeApiClient(CreateTransport());
@@ -417,7 +416,9 @@ public sealed class StripePaymentGateway : PaymentGatewayBase, IPaymentCancelPlu
 
     /// <summary>Builds the Stripe stored credential client from the saved secret key.</summary>
     /// <returns>The stored credential port, implemented by the Infrastructure client.</returns>
-    /// <exception cref="InvalidOperationException">The secret key is not set, or is not a secret or restricted key.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// The secret key is not set, or is not a secret or restricted key.
+    /// </exception>
     private IStripeStoredApi CreateStoredClient()
     {
         return new StripeStoredClient(CreateTransport());
@@ -425,7 +426,9 @@ public sealed class StripePaymentGateway : PaymentGatewayBase, IPaymentCancelPlu
 
     /// <summary>Builds the transport every Stripe call goes through from the saved secret key.</summary>
     /// <returns>The transport, which holds the key and sends it in the <c>Authorization</c> header only.</returns>
-    /// <exception cref="InvalidOperationException">The secret key is not set, or is not a secret or restricted key.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// The secret key is not set, or is not a secret or restricted key.
+    /// </exception>
     private StripeTransport CreateTransport()
     {
         var key = GetConfig(StripeConfigKeys.SecretKey)?.Trim();
@@ -445,7 +448,9 @@ public sealed class StripePaymentGateway : PaymentGatewayBase, IPaymentCancelPlu
 
     /// <summary>Builds the use cases that keep a client's cards at Stripe.</summary>
     /// <returns>The service, working against the stored credential client.</returns>
-    /// <exception cref="InvalidOperationException">The secret key is not set, or is not a secret or restricted key.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// The secret key is not set, or is not a secret or restricted key.
+    /// </exception>
     private StripeSavedMethodService CreateSavedMethodService()
     {
         return new StripeSavedMethodService(CreateStoredClient(), _logger);
@@ -453,7 +458,9 @@ public sealed class StripePaymentGateway : PaymentGatewayBase, IPaymentCancelPlu
 
     /// <summary>Builds the use cases that charge a saved card.</summary>
     /// <returns>The service, charging in the currency this instance is set to.</returns>
-    /// <exception cref="InvalidOperationException">The secret key is not set, or is not a secret or restricted key.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// The secret key is not set, or is not a secret or restricted key.
+    /// </exception>
     private StripeStoredChargeService CreateChargeService()
     {
         return new StripeStoredChargeService(CreateStoredClient(), ConfiguredAlpha(), _logger);

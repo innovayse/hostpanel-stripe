@@ -39,20 +39,47 @@ public sealed class StripePaymentIntentReaderTests
         StripePaymentIntentReader.ParseStatus(word).Should().Be(StripeIntentStatus.Unknown);
     }
 
+    /// <summary>A reason is read only when an error object is present, so an intent without one has none.</summary>
+    [Fact]
+    public void FromJson_AnIntentWithoutAnErrorObject_HasNoReason()
+    {
+        var json = StripeSamples.Intent("requires_payment_method");
+
+        StripePaymentIntentReader.FromJson(StripeSamples.Parse(json)).Error.Should().Be(StripePaymentError.None);
+    }
+
     /// <summary>
-    /// The error code of an authentication request and of a declined card get their own reasons, any other is a
-    /// refusal.
+    /// The error code and the decline code together decide the reason, through the documented tables.
+    /// </summary>
+    /// <param name="code">The error code.</param>
+    /// <param name="declineCode">The decline code, or null.</param>
+    /// <param name="expected">The reason.</param>
+    [Theory]
+    [InlineData("card_declined", null, StripePaymentError.Declined)]
+    [InlineData("card_declined", "insufficient_funds", StripePaymentError.Declined)]
+    [InlineData("card_declined", "try_again_later", StripePaymentError.Retryable)]
+    [InlineData("processing_error", null, StripePaymentError.Retryable)]
+    [InlineData("authentication_not_handled", null, StripePaymentError.AuthenticationRequired)]
+    [InlineData("expired_card", null, StripePaymentError.Declined)]
+    [InlineData("a_code_added_after_this_was_written", null, StripePaymentError.Unrecognized)]
+    public void FromJson_ReadsTheReasonFromTheCodeAndTheDeclineCode(
+        string code, string? declineCode, StripePaymentError expected)
+    {
+        var json = StripeSamples.Intent("requires_payment_method", errorCode: code, declineCode: declineCode);
+
+        StripePaymentIntentReader.FromJson(StripeSamples.Parse(json)).Error.Should().Be(expected);
+    }
+
+    /// <summary>
+    /// An error object without a code is unrecognized, not a refusal.
     /// </summary>
     [Fact]
-    public void ParseError_MapsTheTwoCodesAndRefusesTheRest()
+    public void FromJson_AnErrorObjectWithoutACode_IsUnrecognized()
     {
-        StripePaymentIntentReader.ParseError(false, null).Should().Be(StripePaymentError.None);
-        StripePaymentIntentReader.ParseError(false, "card_declined").Should().Be(StripePaymentError.None);
-        StripePaymentIntentReader.ParseError(true, "authentication_required").Should().Be(
-            StripePaymentError.AuthenticationRequired);
-        StripePaymentIntentReader.ParseError(true, "card_declined").Should().Be(StripePaymentError.CardDeclined);
-        StripePaymentIntentReader.ParseError(true, "expired_card").Should().Be(StripePaymentError.OtherRefusal);
-        StripePaymentIntentReader.ParseError(true, null).Should().Be(StripePaymentError.OtherRefusal);
+        var intent = StripeSamples.Parse(StripeSamples.Intent("requires_payment_method"));
+        var error = StripeSamples.Parse("""{"type":"card_error"}""");
+
+        StripePaymentIntentReader.FromJson(intent, error).Error.Should().Be(StripePaymentError.Unrecognized);
     }
 
     /// <summary>
@@ -88,7 +115,8 @@ public sealed class StripePaymentIntentReaderTests
     }
 
     /// <summary>
-    /// The error of a refused call wins over the intent's own, and a code that is a sentence is dropped.
+    /// The error of a refused call wins over the intent's own, and a code that is a sentence is dropped, which leaves
+    /// the reason unrecognized.
     /// </summary>
     [Fact]
     public void FromJson_ReadsTheErrorOfARefusedCall_WithoutASentence()
@@ -98,7 +126,7 @@ public sealed class StripePaymentIntentReaderTests
 
         var read = StripePaymentIntentReader.FromJson(intent, error);
 
-        read.Error.Should().Be(StripePaymentError.OtherRefusal);
+        read.Error.Should().Be(StripePaymentError.Unrecognized);
         read.ErrorCode.Should().BeNull();
     }
 

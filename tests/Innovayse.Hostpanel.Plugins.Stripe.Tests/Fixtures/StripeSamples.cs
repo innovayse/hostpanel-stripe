@@ -114,6 +114,7 @@ public static class StripeSamples
     /// <param name="customer">The customer, or null.</param>
     /// <param name="key">The host key in the metadata, or null for none.</param>
     /// <param name="errorCode">The code of the last payment error, or null for none.</param>
+    /// <param name="declineCode">The decline code of the last payment error, or null for none.</param>
     /// <param name="redirectUrl">The authentication page of the next action, or null for none.</param>
     /// <param name="id">The intent id.</param>
     /// <returns>The JSON text.</returns>
@@ -124,6 +125,7 @@ public static class StripeSamples
         string? customer = CustomerId,
         string? key = ChargeKey,
         string? errorCode = null,
+        string? declineCode = null,
         string? redirectUrl = null,
         string id = IntentId)
     {
@@ -149,6 +151,7 @@ public static class StripeSamples
             {
                 ["type"] = "card_error",
                 ["code"] = errorCode,
+                ["decline_code"] = declineCode,
             };
         }
 
@@ -172,9 +175,13 @@ public static class StripeSamples
     /// <param name="code">The error code.</param>
     /// <param name="customer">The customer of the intent.</param>
     /// <param name="key">The host key in the intent's metadata.</param>
+    /// <param name="declineCode">The decline code of the issuer's reason, or null for none.</param>
     /// <returns>The JSON text.</returns>
     public static string CardError(
-        string code = "card_declined", string? customer = CustomerId, string? key = ChargeKey)
+        string code = "card_declined",
+        string? customer = CustomerId,
+        string? key = ChargeKey,
+        string? declineCode = null)
     {
         return JsonSerializer.Serialize(new Dictionary<string, object?>
         {
@@ -182,9 +189,15 @@ public static class StripeSamples
             {
                 ["type"] = "card_error",
                 ["code"] = code,
+                ["decline_code"] = declineCode,
                 ["message"] = VendorMessage,
                 ["payment_intent"] = Parse(
-                    Intent("requires_payment_method", customer: customer, key: key, errorCode: code)),
+                    Intent(
+                        "requires_payment_method",
+                        customer: customer,
+                        key: key,
+                        errorCode: code,
+                        declineCode: declineCode)),
             },
         });
     }

@@ -85,7 +85,9 @@ public sealed class StripeIdempotencyTests
         StripeIdempotency.CustomerKey(new string('c', 128), null, null).Length.Should().BeLessThanOrEqualTo(255);
     }
 
-    /// <summary>The charge key and the authentication key come from the host's key and differ from each other.</summary>
+    /// <summary>
+    /// The charge key and the authentication key come from the host's key and differ from each other.
+    /// </summary>
     [Fact]
     public void StoredChargeKey_AndAuthenticationKey_AreDerivedFromTheHostKeyAndDiffer()
     {

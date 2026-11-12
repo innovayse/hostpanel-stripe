@@ -30,4 +30,15 @@ internal enum StripeFailureKind
 
     /// <summary>Stripe refused the call with another failure status, which repeating it does not change.</summary>
     HttpStatus = 7,
+
+    /// <summary>
+    /// A lookup of a charge could not read every intent of the customer, so the absence of a charge cannot be trusted.
+    /// </summary>
+    LookupIncomplete = 8,
+
+    /// <summary>
+    /// Stripe reported that an attempt failed with a code the plugin's tables do not hold, so it is unknown whether
+    /// the charge was refused or will settle.
+    /// </summary>
+    UnrecognizedRefusal = 9,
 }

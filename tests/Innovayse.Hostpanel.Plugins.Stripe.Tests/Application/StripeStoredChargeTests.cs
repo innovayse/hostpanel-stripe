@@ -4,6 +4,7 @@ using Hostpanel.Sdk.Plugins.StoredCredentials;
 using Innovayse.Hostpanel.Plugins.Stripe.Domain;
 using Innovayse.Hostpanel.Plugins.Stripe.Domain.Enums;
 using Innovayse.Hostpanel.Plugins.Stripe.Tests.Fixtures;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Innovayse.Hostpanel.Plugins.Stripe.Tests.Application;
 
@@ -40,11 +41,15 @@ public sealed class StripeStoredChargeTests
             StripeSamples.CustomerId, StripeSamples.MethodId, amountMinor, currency, "INV-7", key, returnUrl);
     }
 
-    /// <summary>Queues the answer to the check of the saved card and then the answer to the charge.</summary>
+    /// <summary>
+    /// Queues the answers to a first charge of a key: the lookup of the key that finds nothing, the check of the saved
+    /// card and the charge.
+    /// </summary>
     /// <param name="status">The status of the answer to the charge.</param>
     /// <param name="body">The body of the answer to the charge.</param>
     private void QueueCharge(HttpStatusCode status, string body)
     {
+        Stripe.Enqueue(StripeSamples.List(false));
         Stripe.Enqueue(StripeSamples.Method());
         Stripe.Enqueue(status, body);
     }
@@ -65,21 +70,22 @@ public sealed class StripeStoredChargeTests
     }
 
     /// <summary>
-    /// The card is checked first, and the charge is one confirmed off session call with the key derived from the host's
-    /// key.
+    /// The key is looked up first, then the card is checked, and the charge is one confirmed off session call with the
+    /// key derived from the host's key.
     /// </summary>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Fact]
-    public async Task ChargeAsync_ChecksTheCardThenChargesOffSessionWithTheHostKey()
+    public async Task ChargeAsync_LooksTheKeyUpThenChecksTheCardThenChargesOffSession()
     {
         QueueCharge(HttpStatusCode.OK, StripeSamples.Intent("succeeded", received: 1001));
 
         await _harness.Create().ChargeAsync(Instruction(), CancellationToken.None);
 
-        Stripe.Requests.Should().HaveCount(2);
+        Stripe.Requests.Should().HaveCount(3);
         Stripe.Requests[0].Method.Should().Be(HttpMethod.Get);
-        Stripe.Requests[0].Path.Should().Be("/v1/payment_methods/pm_Test1");
-        var charge = Stripe.Requests[1];
+        Stripe.Requests[0].Path.Should().Be("/v1/payment_intents?customer=cus_Test1&limit=100");
+        Stripe.Requests[1].Path.Should().Be("/v1/payment_methods/pm_Test1");
+        var charge = Stripe.Requests[2];
         charge.Method.Should().Be(HttpMethod.Post);
         charge.Path.Should().Be("/v1/payment_intents");
         charge.IdempotencyKey.Should().Be("storedcharge-attempt-0001");
@@ -121,7 +127,7 @@ public sealed class StripeStoredChargeTests
         var result = await _harness.Create(new Dictionary<string, string?> { ["integration:stripe:currency"] = "ISK" })
             .ChargeAsync(Instruction(500, "352"), CancellationToken.None);
 
-        Stripe.Requests[1].Body.Should().Contain("amount=50000").And.Contain("currency=isk");
+        Stripe.Requests[2].Body.Should().Contain("amount=50000").And.Contain("currency=isk");
         result.AmountMinor.Should().Be(500);
         result.Currency.Should().Be("352");
     }
@@ -141,9 +147,182 @@ public sealed class StripeStoredChargeTests
 
         result.Outcome.Should().Be(StoredChargeOutcome.Declined);
         result.TransactionId.Should().BeNull();
-        Stripe.Requests.Should().HaveCount(2);
+        Stripe.Requests.Should().HaveCount(3);
         _harness.Log.Messages.Should().NotContain(
             message => message.Contains(StripeSamples.VendorMessage, StringComparison.Ordinal));
+    }
+
+    /// <summary>A card declined with a decline code Stripe documents as final is a declined outcome.</summary>
+    /// <param name="declineCode">The decline code Stripe gives.</param>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Theory]
+    [InlineData("insufficient_funds")]
+    [InlineData("do_not_honor")]
+    [InlineData("stolen_card")]
+    [InlineData("generic_decline")]
+    public async Task ChargeAsync_ACardDeclinedWithAFinalDeclineCode_IsADeclinedOutcome(string declineCode)
+    {
+        QueueCharge(
+            HttpStatusCode.PaymentRequired, StripeSamples.CardError("card_declined", declineCode: declineCode));
+
+        var result = await _harness.Create().ChargeAsync(Instruction(), CancellationToken.None);
+
+        result.Outcome.Should().Be(StoredChargeOutcome.Declined);
+    }
+
+    /// <summary>
+    /// A failure Stripe documents as passing is pending, never declined, and the charge is not posted again.
+    /// </summary>
+    /// <param name="code">The error code Stripe gives.</param>
+    /// <param name="declineCode">The decline code Stripe gives, or null for none.</param>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Theory]
+    [InlineData("processing_error", null)]
+    [InlineData("try_again_later", null)]
+    [InlineData("issuer_not_available", null)]
+    [InlineData("rate_limit", null)]
+    [InlineData("lock_timeout", null)]
+    [InlineData("api_error", null)]
+    [InlineData("card_declined", "reenter_transaction")]
+    [InlineData("card_declined", "issuer_not_available")]
+    public async Task ChargeAsync_AFailureThatCanPass_IsPendingNotDeclined(string code, string? declineCode)
+    {
+        QueueCharge(HttpStatusCode.PaymentRequired, StripeSamples.CardError(code, declineCode: declineCode));
+
+        var result = await _harness.Create().ChargeAsync(Instruction(), CancellationToken.None);
+
+        result.Should().Be(new StoredChargeResult(StoredChargeOutcome.Pending, null, null, null, null));
+        Stripe.Requests.Count(request => request.Method == HttpMethod.Post).Should().Be(1);
+    }
+
+    /// <summary>
+    /// A refusal with a code outside the documented tables, a decline code outside them or no code at all is raised,
+    /// never answered as declined, because it is unknown whether the charge was refused.
+    /// </summary>
+    /// <param name="code">The error code Stripe gives.</param>
+    /// <param name="declineCode">The decline code Stripe gives, or null for none.</param>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Theory]
+    [InlineData("a_code_added_after_this_was_written", null)]
+    [InlineData("card_declined", "a_decline_code_added_later")]
+    public async Task ChargeAsync_ARefusalNobodyDocumented_IsRaisedNotDeclined(string code, string? declineCode)
+    {
+        QueueCharge(HttpStatusCode.PaymentRequired, StripeSamples.CardError(code, declineCode: declineCode));
+
+        var act = () => _harness.Create().ChargeAsync(Instruction(), CancellationToken.None);
+
+        var thrown = (await act.Should().ThrowAsync<StripeApiException>()).Which;
+        thrown.Kind.Should().Be(StripeFailureKind.UnrecognizedRefusal);
+        thrown.Message.Should().NotContain(StripeSamples.VendorMessage);
+    }
+
+    /// <summary>A refusal that states no code is raised, never answered as declined.</summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task ChargeAsync_ARefusalWithoutACode_IsRaisedNotDeclined()
+    {
+        var intent = StripeSamples.Intent("requires_payment_method");
+        QueueCharge(
+            HttpStatusCode.PaymentRequired,
+            "{\"error\":{\"type\":\"card_error\",\"payment_intent\":" + intent + "}}");
+
+        var act = () => _harness.Create().ChargeAsync(Instruction(), CancellationToken.None);
+
+        (await act.Should().ThrowAsync<StripeApiException>()).Which.Kind
+            .Should().Be(StripeFailureKind.UnrecognizedRefusal);
+    }
+
+    /// <summary>
+    /// An authentication the issuer asks for with <c>authentication_not_handled</c> is sent through Stripe's page.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task ChargeAsync_AuthenticationNotHandled_IsActionRequiredWithStripesPage()
+    {
+        QueueCharge(HttpStatusCode.PaymentRequired, StripeSamples.CardError("authentication_not_handled"));
+        Stripe.Enqueue(StripeSamples.Intent("requires_action", redirectUrl: StripeSamples.AuthenticationUrl));
+
+        var result = await _harness.Create().ChargeAsync(Instruction(), CancellationToken.None);
+
+        result.Should().Be(
+            new StoredChargeResult(
+                StoredChargeOutcome.ActionRequired, null, null, null, StripeSamples.AuthenticationUrl));
+    }
+
+    /// <summary>
+    /// A key that arrives again after Stripe has forgotten its Idempotency-Key finds its intent by the host key kept
+    /// in the metadata, so no second intent is created and the payer is not charged twice.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task ChargeAsync_TheSameKeyAfterTheIdempotencyWindow_AnswersTheFirstChargeWithoutAnother()
+    {
+        var clock = new FakeTimeProvider();
+        var gateway = _harness.Create(clock: clock);
+        QueueCharge(HttpStatusCode.OK, StripeSamples.Intent("succeeded", received: 1001));
+        var first = await gateway.ChargeAsync(Instruction(), CancellationToken.None);
+        clock.Advance(TimeSpan.FromHours(25));
+        Stripe.Enqueue(StripeSamples.List(false, StripeSamples.Intent("succeeded", received: 1001)));
+
+        var again = await gateway.ChargeAsync(Instruction(), CancellationToken.None);
+
+        again.Should().Be(first);
+        Stripe.Requests.Count(request => request.Method == HttpMethod.Post).Should().Be(1);
+    }
+
+    /// <summary>
+    /// A charge whose answer is lost to a timeout on the clock is found by its key afterwards, and a retry of the same
+    /// attempt answers that charge without creating a second intent.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task ChargeAsync_AfterATimeout_TheKeyFindsTheFirstChargeAndARetryAnswersItWithoutAnother()
+    {
+        var clock = new FakeTimeProvider();
+        var gateway = _harness.Create(clock: clock);
+        Stripe.Enqueue(StripeSamples.List(false));
+        Stripe.Enqueue(StripeSamples.Method());
+        Stripe.EnqueueHang();
+        var lost = gateway.ChargeAsync(Instruction(), CancellationToken.None);
+        Stripe.Requests.Should().HaveCount(3, "the charge is waiting for Stripe when the clock moves");
+        clock.Advance(TimeSpan.FromSeconds(31));
+
+        var timeout = () => lost;
+        (await timeout.Should().ThrowAsync<StripeApiException>()).Which.Kind.Should().Be(StripeFailureKind.Timeout);
+        Stripe.Enqueue(StripeSamples.List(false, StripeSamples.Intent("succeeded", received: 1001)));
+        var lookup = await gateway.FindChargeAsync(
+            StripeSamples.CustomerId, StripeSamples.ChargeKey, CancellationToken.None);
+        Stripe.Enqueue(StripeSamples.List(false, StripeSamples.Intent("succeeded", received: 1001)));
+        var retry = await gateway.ChargeAsync(Instruction(), CancellationToken.None);
+
+        lookup.Should().Be(
+            new StoredChargeLookup(true, StoredChargeOutcome.Succeeded, StripeSamples.IntentId, 1001, "840", null));
+        retry.Should().Be(
+            new StoredChargeResult(StoredChargeOutcome.Succeeded, StripeSamples.IntentId, 1001, "840", null));
+        Stripe.Requests.Count(request => request.Method == HttpMethod.Post).Should().Be(1);
+    }
+
+    /// <summary>
+    /// A key Stripe has seen with other parameters, or is still working on, is raised and never answered as a charge.
+    /// </summary>
+    /// <param name="status">The failure status.</param>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Theory]
+    [InlineData(HttpStatusCode.BadRequest)]
+    [InlineData(HttpStatusCode.Conflict)]
+    public async Task ChargeAsync_AnIdempotencyConflict_IsRaisedAndNeverSucceeds(HttpStatusCode status)
+    {
+        QueueCharge(
+            status,
+            "{\"error\":{\"type\":\"idempotency_error\",\"message\":\"" + StripeSamples.VendorMessage + "\"}}");
+
+        var act = () => _harness.Create().ChargeAsync(Instruction(), CancellationToken.None);
+
+        var thrown = (await act.Should().ThrowAsync<StripeApiException>()).Which;
+        thrown.Kind.Should().Be(StripeFailureKind.HttpStatus);
+        thrown.ErrorType.Should().Be("idempotency_error");
+        thrown.HttpStatus.Should().Be((int)status);
+        thrown.Message.Should().NotContain(StripeSamples.VendorMessage);
     }
 
     /// <summary>
@@ -161,7 +340,7 @@ public sealed class StripeStoredChargeTests
         result.Should().Be(
             new StoredChargeResult(
                 StoredChargeOutcome.ActionRequired, null, null, null, StripeSamples.AuthenticationUrl));
-        var confirm = Stripe.Requests[2];
+        var confirm = Stripe.Requests[3];
         confirm.Path.Should().Be("/v1/payment_intents/pi_Test1/confirm");
         confirm.IdempotencyKey.Should().Be("authenticate-attempt-0001");
         confirm.Body.Should().Contain("payment_method=pm_Test1")
@@ -180,7 +359,7 @@ public sealed class StripeStoredChargeTests
         var result = await _harness.Create().ChargeAsync(Instruction(returnUrl: null), CancellationToken.None);
 
         result.Outcome.Should().Be(StoredChargeOutcome.Declined);
-        Stripe.Requests.Should().HaveCount(2);
+        Stripe.Requests.Should().HaveCount(3);
     }
 
     /// <summary>
@@ -299,6 +478,7 @@ public sealed class StripeStoredChargeTests
     [Fact]
     public async Task ChargeAsync_ABrokenConnection_IsRaisedWithoutItsCause()
     {
+        Stripe.Enqueue(StripeSamples.List(false));
         Stripe.Enqueue(StripeSamples.Method());
         Stripe.EnqueueFailure(new HttpRequestException("connect failed to https://api.stripe.com"));
 
@@ -315,8 +495,8 @@ public sealed class StripeStoredChargeTests
     [Fact]
     public async Task ChargeAsync_AnImportedCardOfAnotherCustomer_IsDeclinedAndNeverCharged()
     {
-        Stripe.Enqueue(StripeSamples.Method(customer: StripeSamples.OtherCustomerId));
         Stripe.Enqueue(StripeSamples.List(false));
+        Stripe.Enqueue(StripeSamples.Method(customer: StripeSamples.OtherCustomerId));
 
         var result = await _harness.Create().ChargeAsync(Instruction(), CancellationToken.None);
 
@@ -329,13 +509,13 @@ public sealed class StripeStoredChargeTests
     [Fact]
     public async Task ChargeAsync_AnImportedCardThatIsDetachedUnknownOrNotACard_IsDeclined()
     {
+        Stripe.Enqueue(StripeSamples.List(false));
         Stripe.Enqueue(StripeSamples.Method(customer: null));
         Stripe.Enqueue(StripeSamples.List(false));
         Stripe.Enqueue(
             HttpStatusCode.NotFound, """{"error":{"type":"invalid_request_error","code":"resource_missing"}}""");
         Stripe.Enqueue(StripeSamples.List(false));
         Stripe.Enqueue(StripeSamples.Method(type: "sepa_debit"));
-        Stripe.Enqueue(StripeSamples.List(false));
         var gateway = _harness.Create();
 
         var detached = await gateway.ChargeAsync(Instruction(), CancellationToken.None);
@@ -355,13 +535,13 @@ public sealed class StripeStoredChargeTests
     [Fact]
     public async Task ChargeAsync_ARepeatAfterTheCardWasRemoved_AnswersTheEarlierCharge()
     {
-        Stripe.Enqueue(StripeSamples.Method(customer: null));
         Stripe.Enqueue(StripeSamples.List(false, StripeSamples.Intent("succeeded", received: 1001)));
 
         var result = await _harness.Create().ChargeAsync(Instruction(), CancellationToken.None);
 
         result.Outcome.Should().Be(StoredChargeOutcome.Succeeded);
         result.TransactionId.Should().Be(StripeSamples.IntentId);
+        Stripe.Requests.Should().ContainSingle();
     }
 
     /// <summary>An instruction that cannot be sent is refused before any request is made.</summary>
@@ -449,6 +629,7 @@ public sealed class StripeStoredChargeTests
     public async Task ChargeAsync_NeverLogsTheSecretKeyOrTheVendorSentence()
     {
         QueueCharge(HttpStatusCode.PaymentRequired, StripeSamples.CardError());
+        Stripe.Enqueue(StripeSamples.List(false));
         Stripe.Enqueue(StripeSamples.Method());
         Stripe.Enqueue(
             HttpStatusCode.BadRequest,
@@ -523,7 +704,8 @@ public sealed class StripeStoredChargeTests
         var act = () => _harness.Create().FindChargeAsync(
             StripeSamples.CustomerId, StripeSamples.ChargeKey, CancellationToken.None);
 
-        await act.Should().ThrowAsync<InvalidOperationException>();
+        var thrown = (await act.Should().ThrowAsync<StripeApiException>()).Which;
+        thrown.Kind.Should().Be(StripeFailureKind.LookupIncomplete);
         Stripe.Requests.Should().HaveCount(20);
     }
 
