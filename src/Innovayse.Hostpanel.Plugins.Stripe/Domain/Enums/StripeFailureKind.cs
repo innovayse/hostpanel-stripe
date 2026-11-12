@@ -32,7 +32,8 @@ internal enum StripeFailureKind
     HttpStatus = 7,
 
     /// <summary>
-    /// A lookup of a charge could not read every intent of the customer, so the absence of a charge cannot be trusted.
+    /// A lookup of a charge could not be made complete: the key cannot be put into a search, or the search holds more
+    /// matches than it returned. The absence of a charge cannot be trusted.
     /// </summary>
     LookupIncomplete = 8,
 

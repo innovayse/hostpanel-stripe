@@ -60,8 +60,10 @@ internal static class StripePaymentIntentReader
             StripeJson.String(redirect, StripeFields.Url));
     }
 
-    /// <summary>Reads a page of intents out of a list answer.</summary>
-    /// <param name="element">The list object.</param>
+    /// <summary>
+    /// Reads a page of intents out of a list answer or a search answer, which share <c>data</c> and <c>has_more</c>.
+    /// </summary>
+    /// <param name="element">The list object or the search result.</param>
     /// <returns>The page.</returns>
     /// <exception cref="JsonException">The object has no <c>data</c> array, or an item is not an intent.</exception>
     public static StripePaymentIntentPage PageFromJson(JsonElement element)

@@ -246,7 +246,26 @@ public static class StripeSamples
     /// <returns>The JSON text.</returns>
     public static string List(bool hasMore, params string[] items)
     {
-        return "{\"object\":\"list\",\"data\":[" + string.Join(",", items) + "],\"has_more\":" + (
+        return Collection("list", hasMore, items);
+    }
+
+    /// <summary>Builds a search answer, which Stripe shapes like a list but names a search result.</summary>
+    /// <param name="hasMore">Whether Stripe holds more matches than the answer returned.</param>
+    /// <param name="items">The matches, each as JSON text.</param>
+    /// <returns>The JSON text.</returns>
+    public static string SearchResult(bool hasMore, params string[] items)
+    {
+        return Collection("search_result", hasMore, items);
+    }
+
+    /// <summary>Builds the answer of a list or a search: an object name, the items and the flag for more.</summary>
+    /// <param name="kind">Stripe's name of the object: <c>list</c> or <c>search_result</c>.</param>
+    /// <param name="hasMore">Whether Stripe holds more items than the answer returned.</param>
+    /// <param name="items">The items, each as JSON text.</param>
+    /// <returns>The JSON text.</returns>
+    private static string Collection(string kind, bool hasMore, string[] items)
+    {
+        return "{\"object\":\"" + kind + "\",\"data\":[" + string.Join(",", items) + "],\"has_more\":" + (
             hasMore ? "true" : "false") + "}";
     }
 }

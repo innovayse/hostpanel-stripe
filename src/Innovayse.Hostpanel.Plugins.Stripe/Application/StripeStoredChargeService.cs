@@ -16,9 +16,6 @@ namespace Innovayse.Hostpanel.Plugins.Stripe.Application;
 /// </summary>
 internal sealed class StripeStoredChargeService
 {
-    /// <summary>The most pages of a customer's intents a lookup reads before it gives up; a page holds 100.</summary>
-    private const int MaxLookupPages = 20;
-
     /// <summary>The longest invoice reference sent to Stripe; its metadata values and description are longer.</summary>
     private const int MaxInvoiceReferenceLength = 200;
 
@@ -60,8 +57,8 @@ internal sealed class StripeStoredChargeService
     /// The amount is not above zero, or cannot be written in Stripe's units.
     /// </exception>
     /// <exception cref="StripeApiException">
-    /// Stripe failed for a reason other than the card, the customer has more intents than the lookup of the key reads,
-    /// or the attempt failed with a code the plugin does not know, so it is unknown whether money moved.
+    /// Stripe failed for a reason other than the card, the lookup of the key could not be made complete, or the attempt
+    /// failed with a code the plugin does not know, so it is unknown whether money moved.
     /// </exception>
     public async Task<StoredChargeResult> ChargeAsync(StoredChargeInstruction instruction, CancellationToken ct)
     {
@@ -106,13 +103,14 @@ internal sealed class StripeStoredChargeService
     /// <param name="idempotencyKey">The host's key the charge was made with.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>
-    /// The lookup. Not found is returned only when Stripe's list was read to its end; a charge still waiting for the
-    /// payer answers action required with the page, or without one while the page is not yet opened.
+    /// The lookup. Not found is returned only when the customer's newest intents were read and, if the customer has
+    /// older ones, Stripe's search for the key found nothing; a charge still waiting for the payer answers action
+    /// required with the page, or without one while the page is not yet opened.
     /// </returns>
     /// <exception cref="ArgumentException">An id or the key is unusable.</exception>
     /// <exception cref="StripeApiException">
-    /// Stripe failed, the customer has more intents than the lookup reads, or the charge failed with a code the plugin
-    /// does not know, so the lookup cannot be answered.
+    /// Stripe failed, the lookup could not be made complete, or the charge failed with a code the plugin does not know,
+    /// so the lookup cannot be answered.
     /// </exception>
     public async Task<StoredChargeLookup> FindChargeAsync(
         string customerRef, string idempotencyKey, CancellationToken ct)
@@ -235,41 +233,57 @@ internal sealed class StripeStoredChargeService
     }
 
     /// <summary>
-    /// Finds the intent a key charged by reading the customer's intents, newest first. Stripe cannot look an
-    /// idempotency key up, so the key is kept in the intent's metadata. A list is read at once, unlike a search, so a
-    /// charge made a moment ago is found.
+    /// Finds the intent a key charged. Stripe cannot look an idempotency key up, so the key is kept in the intent's
+    /// metadata. The customer's newest intents are read from a list, which Stripe answers at once, so a charge made a
+    /// moment ago is found. Only when the customer has older intents too is one search by customer and key made, so the
+    /// lookup is two calls however long the history is. Stripe documents a search as behind writes by under a minute,
+    /// and by up to an hour in an outage; the plugin assumes the customer is not charged a hundred times (what a page
+    /// of the list holds) in that time, so an intent the search cannot show yet is among the ones the list returned.
     /// </summary>
     /// <param name="customerRef">The Stripe customer id.</param>
     /// <param name="idempotencyKey">The host's key.</param>
     /// <param name="ct">Cancellation token.</param>
-    /// <returns>The intent, or null when the whole list holds none for the key.</returns>
+    /// <returns>The intent, or null when neither the list nor the search holds one for the key.</returns>
     /// <exception cref="StripeApiException">
-    /// Stripe failed, or the list is longer than the lookup reads (<see cref="StripeFailureKind.LookupIncomplete"/>),
-    /// so the absence of the key cannot be trusted.
+    /// Stripe failed, or the lookup could not be made complete (<see cref="StripeFailureKind.LookupIncomplete"/>): the
+    /// key cannot be put into a search, or the search holds more matches than it returned. The absence of the key
+    /// cannot be trusted then.
     /// </exception>
     private async Task<StripePaymentIntent?> FindIntentAsync(
         string customerRef, string idempotencyKey, CancellationToken ct)
     {
-        string? after = null;
-        for (var page = 0; page < MaxLookupPages; page++)
+        var newest = await _api.ListPaymentIntentsAsync(customerRef, ct);
+        var match = PickByKey(newest, idempotencyKey);
+        if (match is not null || !newest.HasMore)
         {
-            var intents = await _api.ListPaymentIntentsAsync(customerRef, after, ct);
-            var match = intents.Items.FirstOrDefault(
-                intent => string.Equals(intent.ChargeKey, idempotencyKey, StringComparison.Ordinal));
-            if (match is not null)
-            {
-                return match;
-            }
-
-            if (!intents.HasMore || intents.Items.Count == 0)
-            {
-                return null;
-            }
-
-            after = intents.Items.Last().Id;
+            return match;
         }
 
-        throw StripeApiException.LookupIncomplete();
+        if (!StripeIds.IsSearchableChargeKey(idempotencyKey))
+        {
+            throw StripeApiException.LookupIncomplete();
+        }
+
+        var found = await _api.SearchPaymentIntentsAsync(customerRef, idempotencyKey, ct);
+        match = PickByKey(found, idempotencyKey);
+        if (match is null && found.HasMore)
+        {
+            throw StripeApiException.LookupIncomplete();
+        }
+
+        return match;
+    }
+
+    /// <summary>
+    /// Picks the intent that carries a key out of a page. A search ignores case, so the key is compared exactly.
+    /// </summary>
+    /// <param name="page">The page of intents.</param>
+    /// <param name="idempotencyKey">The host's key.</param>
+    /// <returns>The intent, or null when none carries the key.</returns>
+    private static StripePaymentIntent? PickByKey(StripePaymentIntentPage page, string idempotencyKey)
+    {
+        return page.Items.FirstOrDefault(
+            intent => string.Equals(intent.ChargeKey, idempotencyKey, StringComparison.Ordinal));
     }
 
     /// <summary>Refuses an intent that is not the charge asked about: another id shape, customer or key.</summary>

@@ -189,20 +189,61 @@ public sealed class StripeStoredClientTests
         call.Path.Should().Be("/v1/payment_methods/pm_Test1/detach");
     }
 
-    /// <summary>The intents of a customer are listed a hundred at a time, continuing after the last one seen.</summary>
+    /// <summary>The newest hundred intents of a customer are listed, with the flag for older ones.</summary>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Fact]
-    public async Task ListPaymentIntentsAsync_ContinuesAfterTheLastIntent()
+    public async Task ListPaymentIntentsAsync_ListsTheNewestHundredWithTheFlagForOlderOnes()
     {
-        _stripe.Enqueue(StripeSamples.List(false));
-        _stripe.Enqueue(StripeSamples.List(false));
+        _stripe.Enqueue(StripeSamples.List(true, StripeSamples.Intent("succeeded", received: 5)));
 
-        await CreateClient().ListPaymentIntentsAsync(StripeSamples.CustomerId, null, CancellationToken.None);
-        await CreateClient().ListPaymentIntentsAsync(StripeSamples.CustomerId, "pi_Test9", CancellationToken.None);
+        var page = await CreateClient().ListPaymentIntentsAsync(StripeSamples.CustomerId, CancellationToken.None);
 
-        _stripe.Requests[0].Path.Should().Be("/v1/payment_intents?customer=cus_Test1&limit=100");
-        _stripe.Requests[1].Path.Should().Be(
-            "/v1/payment_intents?customer=cus_Test1&limit=100&starting_after=pi_Test9");
+        page.Items.Should().ContainSingle().Which.Id.Should().Be(StripeSamples.IntentId);
+        page.HasMore.Should().BeTrue();
+        var call = _stripe.Requests.Single();
+        call.Method.Should().Be(HttpMethod.Get);
+        call.Path.Should().Be("/v1/payment_intents?customer=cus_Test1&limit=100");
+    }
+
+    /// <summary>
+    /// A search asks for the customer and the host key together, in a query that is sent escaped, and reads the answer
+    /// like a list.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task SearchPaymentIntentsAsync_SendsAnEscapedQueryOnTheCustomerAndTheKey()
+    {
+        _stripe.Enqueue(StripeSamples.SearchResult(false, StripeSamples.Intent("succeeded", received: 5)));
+
+        var page = await CreateClient().SearchPaymentIntentsAsync(
+            StripeSamples.CustomerId, StripeSamples.ChargeKey, CancellationToken.None);
+
+        page.Items.Should().ContainSingle().Which.ChargeKey.Should().Be(StripeSamples.ChargeKey);
+        page.HasMore.Should().BeFalse();
+        var call = _stripe.Requests.Single();
+        call.Method.Should().Be(HttpMethod.Get);
+        call.Path.Should().StartWith("/v1/payment_intents/search?query=").And.EndWith("&limit=10");
+        Uri.UnescapeDataString(call.Path).Should()
+            .Contain("customer:'cus_Test1' AND metadata['hostChargeKey']:'attempt-0001'");
+    }
+
+    /// <summary>
+    /// A key with a quote or a backslash could break out of the query, and Stripe does not document how to escape a
+    /// backslash, so it is refused before any request is made.
+    /// </summary>
+    /// <param name="key">A key that cannot be put into a search query.</param>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Theory]
+    [InlineData("a'b")]
+    [InlineData("a\"b")]
+    [InlineData("a\\b")]
+    [InlineData("a' OR metadata['x']:'y")]
+    public async Task SearchPaymentIntentsAsync_RefusesAKeyThatCouldBreakTheQuery(string key)
+    {
+        var act = () => CreateClient().SearchPaymentIntentsAsync(StripeSamples.CustomerId, key, CancellationToken.None);
+
+        await act.Should().ThrowAsync<ArgumentException>();
+        _stripe.Requests.Should().BeEmpty();
     }
 
     /// <summary>
@@ -301,7 +342,8 @@ public sealed class StripeStoredClientTests
             () => client.GetPaymentMethodAsync("cus_Test1", CancellationToken.None),
             () => client.ListPaymentMethodsAsync("pm_Test1", CancellationToken.None),
             () => client.DetachPaymentMethodAsync("pm_a b", CancellationToken.None),
-            () => client.ListPaymentIntentsAsync(StripeSamples.CustomerId, "pi_a&x=1", CancellationToken.None),
+            () => client.ListPaymentIntentsAsync("cus_a&x=1", CancellationToken.None),
+            () => client.SearchPaymentIntentsAsync("pm_Test1", StripeSamples.ChargeKey, CancellationToken.None),
             () => client.CreatePaymentIntentAsync(Charge() with { MethodId = "pm_a/b" }, CancellationToken.None),
             () => client.ConfirmPaymentIntentAsync(
                 new StripeConfirmInstruction("pi_a/b", StripeSamples.MethodId, "https://portal.example.com/back", "k"),

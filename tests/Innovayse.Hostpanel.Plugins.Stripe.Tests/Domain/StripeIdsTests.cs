@@ -107,4 +107,37 @@ public sealed class StripeIdsTests
         StripeIds.IsChargeKey("a b").Should().BeFalse();
         StripeIds.IsChargeKey("ա").Should().BeFalse();
     }
+
+    /// <summary>A usable key without a quote or a backslash can be put into a search query as it is.</summary>
+    [Fact]
+    public void IsSearchableChargeKey_AcceptsAKeyThatNeedsNoEscaping()
+    {
+        StripeIds.IsSearchableChargeKey("3f2a-9c").Should().BeTrue();
+        StripeIds.IsSearchableChargeKey("a+b/c=d:e.f_g").Should().BeTrue();
+        StripeIds.IsSearchableChargeKey(new string('k', 64)).Should().BeTrue();
+    }
+
+    /// <summary>
+    /// A key with a quote or a backslash is never put into a query, and neither is a key that is no usable key at all.
+    /// </summary>
+    /// <param name="value">A value that cannot be put into a search query.</param>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("a b")]
+    [InlineData("a'b")]
+    [InlineData("a\"b")]
+    [InlineData("a\\b")]
+    [InlineData("ա")]
+    public void IsSearchableChargeKey_RefusesWhatNeedsEscapingOrIsNoKey(string? value)
+    {
+        StripeIds.IsSearchableChargeKey(value).Should().BeFalse();
+    }
+
+    /// <summary>A key longer than 64 characters is no usable key, so it is not searchable either.</summary>
+    [Fact]
+    public void IsSearchableChargeKey_RefusesAKeyThatIsTooLong()
+    {
+        StripeIds.IsSearchableChargeKey(new string('k', 65)).Should().BeFalse();
+    }
 }

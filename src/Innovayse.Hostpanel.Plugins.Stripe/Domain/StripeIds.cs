@@ -93,6 +93,18 @@ internal static class StripeIds
             && value.All(c => c is >= '!' and <= '~');
     }
 
+    /// <summary>
+    /// Tells whether an idempotency key can be put into a Stripe search query as it is: it is a usable key (see
+    /// <see cref="IsChargeKey"/>) with no quote and no backslash. Stripe documents escaping a quote with a backslash
+    /// but not escaping the backslash itself, so a key with any of the three is never put into a query.
+    /// </summary>
+    /// <param name="value">The value to check.</param>
+    /// <returns><see langword="true"/> for a usable key that needs no escaping in a search query.</returns>
+    public static bool IsSearchableChargeKey(string? value)
+    {
+        return value is not null && IsChargeKey(value) && value.All(c => c is not ('\'' or '"' or '\\'));
+    }
+
     /// <summary>Tells whether a value is a prefix followed by 1 to 200 letters, digits and underscores.</summary>
     /// <param name="value">The value to check.</param>
     /// <param name="prefix">The prefix the id kind starts with.</param>
