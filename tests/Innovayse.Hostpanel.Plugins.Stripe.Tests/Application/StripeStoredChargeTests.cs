@@ -55,6 +55,16 @@ public sealed class StripeStoredChargeTests
     }
 
     /// <summary>
+    /// Queues the list page of a customer who has older intents behind it, none of the newest carrying the key, so the
+    /// lookup goes on to the search.
+    /// </summary>
+    private void QueueNewestIntentsWithOlderOnesBehind()
+    {
+        Stripe.Enqueue(
+            StripeSamples.List(true, StripeSamples.Intent("canceled", key: "attempt-other", id: "pi_Page1")));
+    }
+
+    /// <summary>
     /// A charge that went through reports the transaction, the amount and the currency Stripe states.
     /// </summary>
     /// <returns>A task that completes when the assertions have run.</returns>
@@ -139,6 +149,8 @@ public sealed class StripeStoredChargeTests
     [InlineData("card_declined")]
     [InlineData("expired_card")]
     [InlineData("insufficient_funds")]
+    [InlineData("payment_method_provider_decline")]
+    [InlineData("payment_method_restricted")]
     public async Task ChargeAsync_ADeclinedCard_IsADeclinedOutcome(string code)
     {
         QueueCharge(HttpStatusCode.PaymentRequired, StripeSamples.CardError(code));
@@ -160,6 +172,7 @@ public sealed class StripeStoredChargeTests
     [InlineData("do_not_honor")]
     [InlineData("stolen_card")]
     [InlineData("generic_decline")]
+    [InlineData("incorrect_address")]
     public async Task ChargeAsync_ACardDeclinedWithAFinalDeclineCode_IsADeclinedOutcome(string declineCode)
     {
         QueueCharge(
@@ -183,6 +196,7 @@ public sealed class StripeStoredChargeTests
     [InlineData("rate_limit", null)]
     [InlineData("lock_timeout", null)]
     [InlineData("api_error", null)]
+    [InlineData("payment_method_not_available", null)]
     [InlineData("card_declined", "reenter_transaction")]
     [InlineData("card_declined", "issuer_not_available")]
     public async Task ChargeAsync_AFailureThatCanPass_IsPendingNotDeclined(string code, string? declineCode)
@@ -205,6 +219,7 @@ public sealed class StripeStoredChargeTests
     [Theory]
     [InlineData("a_code_added_after_this_was_written", null)]
     [InlineData("card_declined", "a_decline_code_added_later")]
+    [InlineData("payment_method_provider_timeout", null)]
     public async Task ChargeAsync_ARefusalNobodyDocumented_IsRaisedNotDeclined(string code, string? declineCode)
     {
         QueueCharge(HttpStatusCode.PaymentRequired, StripeSamples.CardError(code, declineCode: declineCode));
@@ -233,13 +248,19 @@ public sealed class StripeStoredChargeTests
     }
 
     /// <summary>
-    /// An authentication the issuer asks for with <c>authentication_not_handled</c> is sent through Stripe's page.
+    /// An authentication the issuer asks for, as an error code or as the decline code of a declined card, is sent
+    /// through Stripe's page.
     /// </summary>
+    /// <param name="code">The error code Stripe gives.</param>
+    /// <param name="declineCode">The decline code Stripe gives, or null for none.</param>
     /// <returns>A task that completes when the assertions have run.</returns>
-    [Fact]
-    public async Task ChargeAsync_AuthenticationNotHandled_IsActionRequiredWithStripesPage()
+    [Theory]
+    [InlineData("authentication_not_handled", null)]
+    [InlineData("card_declined", "authentication_required")]
+    [InlineData("card_declined", "authentication_not_handled")]
+    public async Task ChargeAsync_AnAuthenticationCode_IsActionRequiredWithStripesPage(string code, string? declineCode)
     {
-        QueueCharge(HttpStatusCode.PaymentRequired, StripeSamples.CardError("authentication_not_handled"));
+        QueueCharge(HttpStatusCode.PaymentRequired, StripeSamples.CardError(code, declineCode: declineCode));
         Stripe.Enqueue(StripeSamples.Intent("requires_action", redirectUrl: StripeSamples.AuthenticationUrl));
 
         var result = await _harness.Create().ChargeAsync(Instruction(), CancellationToken.None);
@@ -268,6 +289,47 @@ public sealed class StripeStoredChargeTests
 
         again.Should().Be(first);
         Stripe.Requests.Count(request => request.Method == HttpMethod.Post).Should().Be(1);
+    }
+
+    /// <summary>
+    /// A customer with more intents than a list holds can be retried: the key is found by the search, so the intent
+    /// that already carries it is answered and no second one is created.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task ChargeAsync_ForACustomerWithALongHistory_AnswersTheEarlierChargeFoundBySearch()
+    {
+        QueueNewestIntentsWithOlderOnesBehind();
+        Stripe.Enqueue(StripeSamples.SearchResult(false, StripeSamples.Intent("succeeded", received: 1001)));
+
+        var result = await _harness.Create().ChargeAsync(Instruction(), CancellationToken.None);
+
+        result.Should().Be(
+            new StoredChargeResult(StoredChargeOutcome.Succeeded, StripeSamples.IntentId, 1001, "840", null));
+        Stripe.Requests.Should().HaveCount(2);
+        Stripe.Requests.Should().NotContain(request => request.Method == HttpMethod.Post);
+    }
+
+    /// <summary>
+    /// A customer with a long history is charged once when neither the list nor the search holds the key: the card is
+    /// checked and the intent is created.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task ChargeAsync_ForACustomerWithALongHistory_ChargesWhenTheSearchFindsNothing()
+    {
+        QueueNewestIntentsWithOlderOnesBehind();
+        Stripe.Enqueue(StripeSamples.SearchResult(false));
+        Stripe.Enqueue(StripeSamples.Method());
+        Stripe.Enqueue(StripeSamples.Intent("succeeded", received: 1001));
+
+        var result = await _harness.Create().ChargeAsync(Instruction(), CancellationToken.None);
+
+        result.Outcome.Should().Be(StoredChargeOutcome.Succeeded);
+        Stripe.Requests.Should().HaveCount(4);
+        Stripe.Requests[1].Path.Should().StartWith("/v1/payment_intents/search?query=");
+        Stripe.Requests[3].Method.Should().Be(HttpMethod.Post);
+        Stripe.Requests[3].Path.Should().Be("/v1/payment_intents");
     }
 
     /// <summary>
@@ -458,19 +520,23 @@ public sealed class StripeStoredChargeTests
     /// A transient failure is raised, never answered as declined, because it is unknown whether money moved.
     /// </summary>
     /// <param name="status">The failure status.</param>
-    /// <param name="kind">The kind it must be raised as.</param>
+    /// <param name="kindName">
+    /// The name of the kind it must be raised as; a name, because the enum is internal and a public test method cannot
+    /// take it.
+    /// </param>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Theory]
-    [InlineData(HttpStatusCode.TooManyRequests, "RateLimited")]
-    [InlineData(HttpStatusCode.InternalServerError, "ServerError")]
-    [InlineData(HttpStatusCode.BadGateway, "ServerError")]
-    public async Task ChargeAsync_ATransientFailure_IsRaisedWithItsKind(HttpStatusCode status, string kind)
+    [InlineData(HttpStatusCode.TooManyRequests, nameof(StripeFailureKind.RateLimited))]
+    [InlineData(HttpStatusCode.InternalServerError, nameof(StripeFailureKind.ServerError))]
+    [InlineData(HttpStatusCode.BadGateway, nameof(StripeFailureKind.ServerError))]
+    public async Task ChargeAsync_ATransientFailure_IsRaisedWithItsKind(HttpStatusCode status, string kindName)
     {
         QueueCharge(status, "{}");
 
         var act = () => _harness.Create().ChargeAsync(Instruction(), CancellationToken.None);
 
-        (await act.Should().ThrowAsync<StripeApiException>()).Which.Kind.ToString().Should().Be(kind);
+        (await act.Should().ThrowAsync<StripeApiException>()).Which.Kind
+            .Should().Be(Enum.Parse<StripeFailureKind>(kindName));
     }
 
     /// <summary>A broken connection while charging is raised as the plugin's own exception without its cause.</summary>
@@ -674,39 +740,139 @@ public sealed class StripeStoredChargeTests
             new StoredChargeLookup(true, StoredChargeOutcome.Succeeded, StripeSamples.IntentId, 1001, "840", null));
     }
 
-    /// <summary>A charge made a page back is found by reading the next page after the last intent seen.</summary>
+    /// <summary>
+    /// A charge older than the customer's newest intents is found by one search on the customer and the key, however
+    /// long the history is.
+    /// </summary>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Fact]
-    public async Task FindChargeAsync_ReadsOnToTheNextPage()
+    public async Task FindChargeAsync_AChargeOlderThanTheNewestIntents_IsFoundBySearch()
     {
-        Stripe.Enqueue(
-            StripeSamples.List(true, StripeSamples.Intent("canceled", key: "attempt-other", id: "pi_Page1")));
-        Stripe.Enqueue(StripeSamples.List(false, StripeSamples.Intent("succeeded", received: 1001)));
+        QueueNewestIntentsWithOlderOnesBehind();
+        Stripe.Enqueue(StripeSamples.SearchResult(false, StripeSamples.Intent("succeeded", received: 1001)));
+
+        var lookup = await _harness.Create().FindChargeAsync(
+            StripeSamples.CustomerId, StripeSamples.ChargeKey, CancellationToken.None);
+
+        lookup.Should().Be(
+            new StoredChargeLookup(true, StoredChargeOutcome.Succeeded, StripeSamples.IntentId, 1001, "840", null));
+        Stripe.Requests.Should().HaveCount(2);
+        Stripe.Requests[1].Path.Should().StartWith("/v1/payment_intents/search?query=");
+    }
+
+    /// <summary>
+    /// A charge among the newest intents is found by the list alone, because a search lags behind writes and a charge
+    /// made a moment ago must not depend on it.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task FindChargeAsync_AChargeAmongTheNewestIntents_IsFoundWithoutASearch()
+    {
+        Stripe.Enqueue(StripeSamples.List(true, StripeSamples.Intent("succeeded", received: 1001)));
 
         var lookup = await _harness.Create().FindChargeAsync(
             StripeSamples.CustomerId, StripeSamples.ChargeKey, CancellationToken.None);
 
         lookup.Found.Should().BeTrue();
-        Stripe.Requests[1].Path.Should().EndWith("&starting_after=pi_Page1");
+        Stripe.Requests.Should().ContainSingle();
     }
 
-    /// <summary>A lookup that cannot read all of a customer's intents raises instead of answering not found.</summary>
+    /// <summary>A key that neither the newest intents nor the search holds is not found.</summary>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Fact]
-    public async Task FindChargeAsync_WithMoreIntentsThanItReads_Raises()
+    public async Task FindChargeAsync_AKeyThatNeitherTheListNorTheSearchHolds_IsNotFound()
     {
-        for (var page = 0; page < 20; page++)
-        {
-            Stripe.Enqueue(
-                StripeSamples.List(true, StripeSamples.Intent("canceled", key: "attempt-other", id: $"pi_Page{page}")));
-        }
+        QueueNewestIntentsWithOlderOnesBehind();
+        Stripe.Enqueue(StripeSamples.SearchResult(false));
+
+        var lookup = await _harness.Create().FindChargeAsync(
+            StripeSamples.CustomerId, StripeSamples.ChargeKey, CancellationToken.None);
+
+        lookup.Should().Be(new StoredChargeLookup(false, null, null, null, null, null));
+        Stripe.Requests.Should().HaveCount(2);
+    }
+
+    /// <summary>A search ignores case, so a hit with a key that differs in case only is not the key.</summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task FindChargeAsync_ASearchHitThatDiffersInCaseOnly_IsNotTheKey()
+    {
+        QueueNewestIntentsWithOlderOnesBehind();
+        Stripe.Enqueue(
+            StripeSamples.SearchResult(false, StripeSamples.Intent("succeeded", received: 1, key: "ATTEMPT-0001")));
+
+        var lookup = await _harness.Create().FindChargeAsync(
+            StripeSamples.CustomerId, StripeSamples.ChargeKey, CancellationToken.None);
+
+        lookup.Found.Should().BeFalse();
+    }
+
+    /// <summary>
+    /// A search that holds more matches than it returned cannot show that the key is absent, so the lookup raises
+    /// instead of answering not found.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task FindChargeAsync_ASearchWithMoreMatchesThanItReturned_Raises()
+    {
+        QueueNewestIntentsWithOlderOnesBehind();
+        Stripe.Enqueue(
+            StripeSamples.SearchResult(true, StripeSamples.Intent("succeeded", received: 1, key: "ATTEMPT-0001")));
 
         var act = () => _harness.Create().FindChargeAsync(
             StripeSamples.CustomerId, StripeSamples.ChargeKey, CancellationToken.None);
 
-        var thrown = (await act.Should().ThrowAsync<StripeApiException>()).Which;
-        thrown.Kind.Should().Be(StripeFailureKind.LookupIncomplete);
-        Stripe.Requests.Should().HaveCount(20);
+        (await act.Should().ThrowAsync<StripeApiException>()).Which.Kind
+            .Should().Be(StripeFailureKind.LookupIncomplete);
+    }
+
+    /// <summary>
+    /// A key with a quote or a backslash cannot be put into a search query, so when the customer has older intents the
+    /// lookup raises instead of answering not found, and no search is made.
+    /// </summary>
+    /// <param name="key">A key that cannot be searched.</param>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Theory]
+    [InlineData("a'b")]
+    [InlineData("a\"b")]
+    [InlineData("a\\b")]
+    public async Task FindChargeAsync_AKeyThatCannotBeSearched_RaisesWhenThereAreOlderIntents(string key)
+    {
+        QueueNewestIntentsWithOlderOnesBehind();
+
+        var act = () => _harness.Create().FindChargeAsync(StripeSamples.CustomerId, key, CancellationToken.None);
+
+        (await act.Should().ThrowAsync<StripeApiException>()).Which.Kind
+            .Should().Be(StripeFailureKind.LookupIncomplete);
+        Stripe.Requests.Should().ContainSingle();
+    }
+
+    /// <summary>A key that cannot be searched is still found among the newest intents, which need no search.</summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task FindChargeAsync_AKeyThatCannotBeSearched_IsStillFoundAmongTheNewestIntents()
+    {
+        Stripe.Enqueue(StripeSamples.List(true, StripeSamples.Intent("succeeded", received: 1001, key: "a'b")));
+
+        var lookup = await _harness.Create().FindChargeAsync(StripeSamples.CustomerId, "a'b", CancellationToken.None);
+
+        lookup.Found.Should().BeTrue();
+    }
+
+    /// <summary>
+    /// A search Stripe refuses, for example where it is not offered, is raised and never answered as not found.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task FindChargeAsync_AFailureOfTheSearch_IsRaisedAndNeverNotFound()
+    {
+        QueueNewestIntentsWithOlderOnesBehind();
+        Stripe.Enqueue(HttpStatusCode.BadRequest, """{"error":{"type":"invalid_request_error"}}""");
+
+        var act = () => _harness.Create().FindChargeAsync(
+            StripeSamples.CustomerId, StripeSamples.ChargeKey, CancellationToken.None);
+
+        (await act.Should().ThrowAsync<StripeApiException>()).Which.Kind.Should().Be(StripeFailureKind.HttpStatus);
     }
 
     /// <summary>A failure while looking is raised, never answered as not found.</summary>

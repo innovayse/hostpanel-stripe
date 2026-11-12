@@ -6,6 +6,14 @@ All notable changes to this plugin are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The lookup of a charge by the host's key (`FindChargeAsync`, and the lookup `ChargeAsync` makes before it charges) no longer reads up to 2000 intents and then gives up for good. It reads the customer's newest 100 PaymentIntents from the list, which Stripe answers at once, and when the customer has older intents it makes one search on the customer and the key, so a customer with a very long history can be retried and the lookup is at most two calls. Not found is answered only when the list reached its end or the search found no intent with the key. The lookup still raises a `StripeApiException` (kind `LookupIncomplete`) when the customer has older intents and the key contains a quote or a backslash, or the search holds more matches than it returned. Stripe's search lags behind writes (under a minute normally, up to an hour in an outage) and is not available to businesses in India; the README lists this and the assumption the plugin makes about it.
+
+### Fixed
+
+- Error codes that Stripe documents as final refusals of a payment method were raised as unknown instead of being declined: `payment_method_provider_decline`, `payment_method_restricted`, `payment_method_customer_decline`, `expired_payment_method`, `authentication_failure`, `incorrect_address` and `incorrect_postal_code`, and the decline code `incorrect_address`. `payment_method_not_available`, which Stripe documents as passing, is now pending. `authentication_required` and `authentication_not_handled` sent as the decline code of a declined card now send the payer to Stripe's authentication page, like the same words sent as the error code. The tables were checked against Stripe's error code and decline code references, and the README lists the documented codes that stay raised on purpose.
+
 ## [1.1.0] - 2026-11-12
 
 ### Added

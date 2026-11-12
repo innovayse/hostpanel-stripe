@@ -89,15 +89,34 @@ internal interface IStripeStoredApi
     /// <exception cref="StripeApiException">Stripe answered with an error status or something unusable.</exception>
     Task<StripePaymentMethod> DetachPaymentMethodAsync(string methodId, CancellationToken ct);
 
-    /// <summary>Lists a page of a customer's PaymentIntents, newest first.</summary>
+    /// <summary>
+    /// Lists the newest hundred PaymentIntents of a customer. A list is read at once, unlike a search, so an intent
+    /// made a moment ago is in it.
+    /// </summary>
     /// <param name="customerId">The customer id.</param>
-    /// <param name="startingAfter">The id of the last intent of the previous page; null for the first page.</param>
     /// <param name="ct">Cancellation token.</param>
-    /// <returns>The page.</returns>
-    /// <exception cref="ArgumentException">An id has the wrong shape.</exception>
+    /// <returns>The page, newest first; <c>HasMore</c> tells whether the customer has older intents.</returns>
+    /// <exception cref="ArgumentException"><paramref name="customerId"/> is not a customer id.</exception>
     /// <exception cref="StripeApiException">Stripe answered with an error status or something unusable.</exception>
-    Task<StripePaymentIntentPage> ListPaymentIntentsAsync(
-        string customerId, string? startingAfter, CancellationToken ct);
+    Task<StripePaymentIntentPage> ListPaymentIntentsAsync(string customerId, CancellationToken ct);
+
+    /// <summary>
+    /// Searches a customer's PaymentIntents for the one that carries a host key in its metadata. Stripe documents a
+    /// search as behind writes by under a minute normally and up to an hour in an outage, and as unavailable to
+    /// businesses in India, so it is used for intents older than the ones a list returns.
+    /// </summary>
+    /// <param name="customerId">The customer id.</param>
+    /// <param name="chargeKey">The host's key, which must need no escaping in a search query.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>
+    /// The intents Stripe found; the caller checks each key exactly, since a search ignores case. <c>HasMore</c> tells
+    /// whether Stripe holds more matches than it returned.
+    /// </returns>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="customerId"/> is not a customer id, or <paramref name="chargeKey"/> is not a searchable key.
+    /// </exception>
+    /// <exception cref="StripeApiException">Stripe answered with an error status or something unusable.</exception>
+    Task<StripePaymentIntentPage> SearchPaymentIntentsAsync(string customerId, string chargeKey, CancellationToken ct);
 
     /// <summary>
     /// Creates a PaymentIntent and confirms it off session. A card that was declined or needs the payer to authenticate

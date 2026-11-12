@@ -57,8 +57,8 @@ public sealed class StripeApiException : Exception
     }
 
     /// <summary>
-    /// Creates the failure for a lookup that read as many pages as it is allowed to without reaching the end of the
-    /// list, so it cannot say that nothing was found.
+    /// Creates the failure for a lookup that could not be made complete, for example because the key cannot be put into
+    /// a search, so it cannot say that nothing was found.
     /// </summary>
     /// <returns>The failure.</returns>
     internal static StripeApiException LookupIncomplete()

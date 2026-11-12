@@ -32,7 +32,7 @@ internal sealed class StripeStoredClient : IStripeStoredApi
     /// <summary>The most items asked of Stripe in one list call.</summary>
     private const string PageSize = "100";
 
-    /// <summary>The most customers asked of a search; one client reference should find one.</summary>
+    /// <summary>The most objects asked of a search; one client reference or one charge key should find one.</summary>
     private const string SearchSize = "10";
 
     /// <summary>The path of the customers collection.</summary>
@@ -169,17 +169,26 @@ internal sealed class StripeStoredClient : IStripeStoredApi
     }
 
     /// <inheritdoc/>
-    public async Task<StripePaymentIntentPage> ListPaymentIntentsAsync(
-        string customerId, string? startingAfter, CancellationToken ct)
+    public async Task<StripePaymentIntentPage> ListPaymentIntentsAsync(string customerId, CancellationToken ct)
     {
         Require(StripeIds.IsCustomer(customerId), nameof(customerId));
         var path = $"{IntentsPath}?customer={customerId}&limit={PageSize}";
-        if (startingAfter is not null)
-        {
-            Require(StripeIds.IsPaymentIntent(startingAfter), nameof(startingAfter));
-            path += $"&starting_after={startingAfter}";
-        }
+        var response = await _transport.SendAsync(HttpMethod.Get, path, null, null, ct);
+        return Read(response, StripePaymentIntentReader.PageFromJson);
+    }
 
+    /// <inheritdoc/>
+    public async Task<StripePaymentIntentPage> SearchPaymentIntentsAsync(
+        string customerId, string chargeKey, CancellationToken ct)
+    {
+        Require(StripeIds.IsCustomer(customerId), nameof(customerId));
+        Require(StripeIds.IsSearchableChargeKey(chargeKey), nameof(chargeKey));
+
+        // Both values have a checked shape that holds no quote and no backslash, so they need no escaping inside the
+        // quotes of Stripe's query language.
+        var query = Uri.EscapeDataString(
+            $"{StripeFields.Customer}:'{customerId}' AND metadata['{StripeFields.ChargeKeyMeta}']:'{chargeKey}'");
+        var path = $"{IntentsPath}/search?query={query}&limit={SearchSize}";
         var response = await _transport.SendAsync(HttpMethod.Get, path, null, null, ct);
         return Read(response, StripePaymentIntentReader.PageFromJson);
     }

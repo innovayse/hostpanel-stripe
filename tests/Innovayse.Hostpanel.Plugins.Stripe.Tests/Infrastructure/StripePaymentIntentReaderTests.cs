@@ -13,18 +13,20 @@ public sealed class StripePaymentIntentReaderTests
 {
     /// <summary>Each status word maps to its state.</summary>
     /// <param name="word">Stripe's status word.</param>
-    /// <param name="expected">The state.</param>
+    /// <param name="expectedName">
+    /// The name of the state; a name, because the enum is internal and a public test method cannot take it.
+    /// </param>
     [Theory]
-    [InlineData("requires_payment_method", "RequiresPaymentMethod")]
-    [InlineData("requires_confirmation", "RequiresConfirmation")]
-    [InlineData("requires_action", "RequiresAction")]
-    [InlineData("processing", "Processing")]
-    [InlineData("requires_capture", "RequiresCapture")]
-    [InlineData("canceled", "Canceled")]
-    [InlineData("succeeded", "Succeeded")]
-    public void ParseStatus_MapsEachWord(string word, string expected)
+    [InlineData("requires_payment_method", nameof(StripeIntentStatus.RequiresPaymentMethod))]
+    [InlineData("requires_confirmation", nameof(StripeIntentStatus.RequiresConfirmation))]
+    [InlineData("requires_action", nameof(StripeIntentStatus.RequiresAction))]
+    [InlineData("processing", nameof(StripeIntentStatus.Processing))]
+    [InlineData("requires_capture", nameof(StripeIntentStatus.RequiresCapture))]
+    [InlineData("canceled", nameof(StripeIntentStatus.Canceled))]
+    [InlineData("succeeded", nameof(StripeIntentStatus.Succeeded))]
+    public void ParseStatus_MapsEachWord(string word, string expectedName)
     {
-        StripePaymentIntentReader.ParseStatus(word).ToString().Should().Be(expected);
+        StripePaymentIntentReader.ParseStatus(word).Should().Be(Enum.Parse<StripeIntentStatus>(expectedName));
     }
 
     /// <summary>A word outside the table, a different case and a missing word are unknown, never succeeded.</summary>
@@ -53,21 +55,26 @@ public sealed class StripePaymentIntentReaderTests
     /// </summary>
     /// <param name="code">The error code.</param>
     /// <param name="declineCode">The decline code, or null.</param>
-    /// <param name="expected">The reason.</param>
+    /// <param name="expectedName">
+    /// The name of the reason; a name, because the enum is internal and a public test method cannot take it.
+    /// </param>
     [Theory]
-    [InlineData("card_declined", null, "Declined")]
-    [InlineData("card_declined", "insufficient_funds", "Declined")]
-    [InlineData("card_declined", "try_again_later", "Retryable")]
-    [InlineData("processing_error", null, "Retryable")]
-    [InlineData("authentication_not_handled", null, "AuthenticationRequired")]
-    [InlineData("expired_card", null, "Declined")]
-    [InlineData("a_code_added_after_this_was_written", null, "Unrecognized")]
+    [InlineData("card_declined", null, nameof(StripePaymentError.Declined))]
+    [InlineData("card_declined", "insufficient_funds", nameof(StripePaymentError.Declined))]
+    [InlineData("card_declined", "try_again_later", nameof(StripePaymentError.Retryable))]
+    [InlineData("card_declined", "authentication_required", nameof(StripePaymentError.AuthenticationRequired))]
+    [InlineData("processing_error", null, nameof(StripePaymentError.Retryable))]
+    [InlineData("authentication_not_handled", null, nameof(StripePaymentError.AuthenticationRequired))]
+    [InlineData("expired_card", null, nameof(StripePaymentError.Declined))]
+    [InlineData("payment_method_provider_decline", null, nameof(StripePaymentError.Declined))]
+    [InlineData("a_code_added_after_this_was_written", null, nameof(StripePaymentError.Unrecognized))]
     public void FromJson_ReadsTheReasonFromTheCodeAndTheDeclineCode(
-        string code, string? declineCode, string expected)
+        string code, string? declineCode, string expectedName)
     {
         var json = StripeSamples.Intent("requires_payment_method", errorCode: code, declineCode: declineCode);
 
-        StripePaymentIntentReader.FromJson(StripeSamples.Parse(json)).Error.ToString().Should().Be(expected);
+        StripePaymentIntentReader.FromJson(StripeSamples.Parse(json)).Error
+            .Should().Be(Enum.Parse<StripePaymentError>(expectedName));
     }
 
     /// <summary>
@@ -160,6 +167,18 @@ public sealed class StripePaymentIntentReaderTests
 
         page.Items.Select(item => item.Id).Should().Equal(StripeSamples.IntentId, "pi_Test2");
         page.HasMore.Should().BeTrue();
+    }
+
+    /// <summary>A search result is read like a list: it carries the same items and the same flag.</summary>
+    [Fact]
+    public void PageFromJson_ReadsASearchResultLikeAList()
+    {
+        var json = StripeSamples.SearchResult(false, StripeSamples.Intent("succeeded", received: 5));
+
+        var page = StripePaymentIntentReader.PageFromJson(StripeSamples.Parse(json));
+
+        page.Items.Select(item => item.Id).Should().Equal(StripeSamples.IntentId);
+        page.HasMore.Should().BeFalse();
     }
 
     /// <summary>An answer without a data array is not a list.</summary>

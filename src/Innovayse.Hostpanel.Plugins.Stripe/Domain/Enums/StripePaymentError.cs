@@ -11,8 +11,8 @@ internal enum StripePaymentError
     None = 1,
 
     /// <summary>
-    /// The issuer wants the payer to authenticate (<c>authentication_required</c> or
-    /// <c>authentication_not_handled</c>), so an off session charge cannot finish.
+    /// The issuer wants the payer to authenticate (<c>authentication_required</c> or <c>authentication_not_handled</c>,
+    /// as the error code or as the decline code of a declined card), so an off session charge cannot finish.
     /// </summary>
     AuthenticationRequired = 2,
 

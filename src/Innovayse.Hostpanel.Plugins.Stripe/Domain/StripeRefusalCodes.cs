@@ -12,7 +12,10 @@ internal static class StripeRefusalCodes
     /// <summary>The error code that carries a decline code with the issuer's reason.</summary>
     private const string CardDeclined = "card_declined";
 
-    /// <summary>Error codes that mean the payer must authenticate.</summary>
+    /// <summary>
+    /// Codes that mean the payer must authenticate, whether Stripe sends them as the error code or as the decline code
+    /// of a declined card.
+    /// </summary>
     private static readonly HashSet<string> Authentication = new(StringComparer.Ordinal)
     {
         "authentication_required",
@@ -28,22 +31,35 @@ internal static class StripeRefusalCodes
         "rate_limit",
         "lock_timeout",
         "api_error",
+        "payment_method_not_available",
     };
 
-    /// <summary>Error codes Stripe documents as final refusals of a card or of the payer's authentication.</summary>
+    /// <summary>
+    /// Error codes whose Stripe description says the payment method was declined, restricted, expired or incorrect, or
+    /// failed authentication: final refusals. A code that only says an attempt failed or timed out, such as
+    /// <c>payment_method_provider_timeout</c> or <c>payment_intent_payment_attempt_failed</c>, names no refusal and is
+    /// left out.
+    /// </summary>
     private static readonly HashSet<string> FinalCodes = new(StringComparer.Ordinal)
     {
+        "authentication_failure",
+        "card_decline_rate_limit_exceeded",
         "expired_card",
+        "expired_payment_method",
+        "incorrect_address",
         "incorrect_cvc",
         "incorrect_number",
+        "incorrect_postal_code",
         "incorrect_zip",
         "insufficient_funds",
         "invalid_cvc",
         "invalid_expiry_month",
         "invalid_expiry_year",
         "invalid_number",
-        "card_decline_rate_limit_exceeded",
         "payment_intent_authentication_failure",
+        "payment_method_customer_decline",
+        "payment_method_provider_decline",
+        "payment_method_restricted",
     };
 
     /// <summary>Decline codes Stripe documents as reasons that pass, so the same charge may succeed later.</summary>
@@ -56,7 +72,11 @@ internal static class StripeRefusalCodes
         "try_again_later",
     };
 
-    /// <summary>Decline codes Stripe documents as final reasons for a declined card.</summary>
+    /// <summary>
+    /// Decline codes Stripe documents as final reasons for a declined card. The decline code
+    /// <c>mobile_device_authentication_required</c>, which Stripe documents for card readers, and the decline codes of
+    /// local payment methods are left out, because the plugin charges saved cards online.
+    /// </summary>
     private static readonly HashSet<string> FinalDeclineCodes = new(StringComparer.Ordinal)
     {
         "call_issuer",
@@ -69,6 +89,7 @@ internal static class StripeRefusalCodes
         "expired_card",
         "fraudulent",
         "generic_decline",
+        "incorrect_address",
         "incorrect_cvc",
         "incorrect_number",
         "incorrect_pin",
@@ -136,12 +157,20 @@ internal static class StripeRefusalCodes
 
     /// <summary>Tells what the decline code of a <c>card_declined</c> error means.</summary>
     /// <param name="declineCode">Stripe's <c>decline_code</c>, or null when it sent none.</param>
-    /// <returns>Declined for no code or a final one, retryable for a passing one, otherwise unrecognized.</returns>
+    /// <returns>
+    /// Declined for no code or a final one, authentication required for an authentication code, retryable for a passing
+    /// one, otherwise unrecognized.
+    /// </returns>
     private static StripePaymentError ClassifyDecline(string? declineCode)
     {
         if (declineCode is null || FinalDeclineCodes.Contains(declineCode))
         {
             return StripePaymentError.Declined;
+        }
+
+        if (Authentication.Contains(declineCode))
+        {
+            return StripePaymentError.AuthenticationRequired;
         }
 
         return RetryableDeclineCodes.Contains(declineCode)
