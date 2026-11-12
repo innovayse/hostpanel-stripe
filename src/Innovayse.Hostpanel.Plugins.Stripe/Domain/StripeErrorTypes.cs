@@ -15,6 +15,9 @@ internal static class StripeErrorTypes
     /// <summary>Stripe answered, but the body was not a JSON object of the expected shape.</summary>
     public const string InvalidResponse = "invalid_response";
 
+    /// <summary>The answer came from another host than the one that was called.</summary>
+    public const string RedirectedAway = "redirected_away";
+
     /// <summary>Stripe's <c>error.code</c> for an object that does not exist.</summary>
     public const string ResourceMissing = "resource_missing";
 

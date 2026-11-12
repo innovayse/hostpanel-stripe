@@ -76,7 +76,7 @@ public sealed class StripePaymentGatewayTests
         call.Host.Should().Be("api.stripe.com");
         call.Path.Should().Be("/v1/checkout/sessions");
         call.Authorization.Should().Be("Bearer " + SecretKey);
-        call.StripeVersion.Should().Be(StripeApiClient.ApiVersion);
+        call.StripeVersion.Should().Be(StripeTransport.ApiVersion);
         call.IdempotencyKey.Should().MatchRegex("^checkout-INV7-1700000000-[0-9a-f]{16}$");
         call.Body.Should().Contain("mode=payment")
             .And.Contain("line_items%5B0%5D%5Bprice_data%5D%5Bunit_amount%5D=1001")

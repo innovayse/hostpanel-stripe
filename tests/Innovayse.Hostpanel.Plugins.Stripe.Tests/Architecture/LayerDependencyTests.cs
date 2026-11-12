@@ -52,6 +52,15 @@ public sealed class LayerDependencyTests
         referenced.Should().Contain(typeof(IStripeApi));
     }
 
+    /// <summary>The stored credential client names the port it implements, so its calls reach the use cases only through it.</summary>
+    [Fact]
+    public void Scan_SeesTheStoredClientsReferenceToItsPort()
+    {
+        var referenced = Referenced(typeof(StripeStoredClient));
+
+        referenced.Should().Contain(typeof(IStripeStoredApi));
+    }
+
     /// <summary>Every plugin type lives in one of the three layer namespaces, so the rules above cover all the code.</summary>
     [Fact]
     public void EveryType_LivesInALayer()

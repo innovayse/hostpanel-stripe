@@ -64,4 +64,49 @@ public sealed class StripeIdempotencyTests
 
         act.Should().Throw<ArgumentException>();
     }
+
+    /// <summary>A customer key repeats for the same reference and contact details and changes with either.</summary>
+    [Fact]
+    public void CustomerKey_RepeatsForTheSameRequestAndChangesWithTheContactDetails()
+    {
+        var baseline = StripeIdempotency.CustomerKey("client-7", "a@example.com", "Ann");
+
+        StripeIdempotency.CustomerKey("client-7", "a@example.com", "Ann").Should().Be(baseline);
+        StripeIdempotency.CustomerKey("client-7", "b@example.com", "Ann").Should().NotBe(baseline);
+        StripeIdempotency.CustomerKey("client-7", "a@example.com", null).Should().NotBe(baseline);
+        StripeIdempotency.CustomerKey("client-8", "a@example.com", "Ann").Should().NotBe(baseline);
+        baseline.Should().StartWith("customer-client-7-");
+    }
+
+    /// <summary>A customer key for the longest reference stays inside Stripe's 255 character limit.</summary>
+    [Fact]
+    public void CustomerKey_FitsStripesLimitForTheLongestReference()
+    {
+        StripeIdempotency.CustomerKey(new string('c', 128), null, null).Length.Should().BeLessThanOrEqualTo(255);
+    }
+
+    /// <summary>The charge key and the authentication key come from the host's key and differ from each other.</summary>
+    [Fact]
+    public void StoredChargeKey_AndAuthenticationKey_AreDerivedFromTheHostKeyAndDiffer()
+    {
+        StripeIdempotency.StoredChargeKey("attempt-1").Should().Be("storedcharge-attempt-1");
+        StripeIdempotency.AuthenticationKey("attempt-1").Should().Be("authenticate-attempt-1");
+        StripeIdempotency.StoredChargeKey("attempt-1").Should().NotBe(StripeIdempotency.StoredChargeKey("attempt-2"));
+        StripeIdempotency.StoredChargeKey(new string('k', 64)).Length.Should().BeLessThanOrEqualTo(255);
+    }
+
+    /// <summary>A stored charge key built from nothing would protect nothing, so a blank host key is refused.</summary>
+    /// <param name="hostKey">A host key that is null, empty or white space.</param>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData(" ")]
+    public void StoredChargeKey_AndAuthenticationKey_RefuseABlankHostKey(string? hostKey)
+    {
+        var charge = () => StripeIdempotency.StoredChargeKey(hostKey!);
+        var authenticate = () => StripeIdempotency.AuthenticationKey(hostKey!);
+
+        charge.Should().Throw<ArgumentException>();
+        authenticate.Should().Throw<ArgumentException>();
+    }
 }

@@ -31,7 +31,7 @@ internal static class StripeCheckoutSessionReader
     /// <exception cref="JsonException">The object has no <c>id</c>, so it is not a session.</exception>
     public static StripeCheckoutSession FromJson(JsonElement element)
     {
-        var id = StripeJson.String(element, StripeFields.Id) ?? throw new JsonException("The Stripe response has no id.");
+        var id = StripeJson.RequiredId(element);
         return new StripeCheckoutSession(
             id,
             StripeJson.String(element, StripeFields.Url),

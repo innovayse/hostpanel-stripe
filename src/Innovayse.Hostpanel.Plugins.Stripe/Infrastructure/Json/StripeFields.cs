@@ -44,4 +44,64 @@ internal static class StripeFields
 
     /// <summary>The machine readable code inside an error.</summary>
     public const string Code = "code";
+
+    /// <summary>The customer an object belongs to.</summary>
+    public const string Customer = "customer";
+
+    /// <summary>The free form members a request stored on an object.</summary>
+    public const string Metadata = "metadata";
+
+    /// <summary>The creation time of an object, in Unix seconds.</summary>
+    public const string Created = "created";
+
+    /// <summary>The invoice settings of a customer.</summary>
+    public const string InvoiceSettings = "invoice_settings";
+
+    /// <summary>The default payment method inside the invoice settings of a customer.</summary>
+    public const string DefaultPaymentMethod = "default_payment_method";
+
+    /// <summary>The card members of a payment method.</summary>
+    public const string Card = "card";
+
+    /// <summary>The card network of a card.</summary>
+    public const string Brand = "brand";
+
+    /// <summary>The last four digits of a card.</summary>
+    public const string Last4 = "last4";
+
+    /// <summary>The expiry month of a card.</summary>
+    public const string ExpMonth = "exp_month";
+
+    /// <summary>The expiry year of a card.</summary>
+    public const string ExpYear = "exp_year";
+
+    /// <summary>The amount a PaymentIntent took, in Stripe's units.</summary>
+    public const string AmountReceived = "amount_received";
+
+    /// <summary>The error that stopped the last attempt on a PaymentIntent.</summary>
+    public const string LastPaymentError = "last_payment_error";
+
+    /// <summary>What the payer must still do before a PaymentIntent can finish.</summary>
+    public const string NextAction = "next_action";
+
+    /// <summary>The page the payer is sent to, inside the next action.</summary>
+    public const string RedirectToUrl = "redirect_to_url";
+
+    /// <summary>The SetupIntent behind a Checkout Session in setup mode.</summary>
+    public const string SetupIntent = "setup_intent";
+
+    /// <summary>The payment method a SetupIntent stored.</summary>
+    public const string PaymentMethod = "payment_method";
+
+    /// <summary>Whether a list answer has more items than the page holds.</summary>
+    public const string HasMore = "has_more";
+
+    /// <summary>The metadata member that holds the host's client reference.</summary>
+    public const string ClientReferenceMeta = "clientReference";
+
+    /// <summary>The metadata member that holds the host's idempotency key of a charge.</summary>
+    public const string ChargeKeyMeta = "hostChargeKey";
+
+    /// <summary>The metadata member that holds the host's invoice reference.</summary>
+    public const string InvoiceReferenceMeta = "invoiceReference";
 }

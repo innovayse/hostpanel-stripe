@@ -18,6 +18,7 @@ Published by Innovayse. Card payments through [Stripe Checkout](https://docs.str
 | Status | `GetStatusAsync` reads the session. `paid` is paid, an `expired` session is declined, a session Stripe does not know is declined, anything else stays pending. The reported amount and currency let the host refuse a mismatch. A paid session without a positive amount, a currency the plugin offers or the id the host asked for stays pending with a warning. |
 | Refund | `RefundAsync(RefundInstruction)` finds the payment intent of the paid session and refunds it, fully or in part, passing the host's `RefundId` to Stripe as the `Idempotency-Key` (`refund-<RefundId>`), so a retried refund answers the first one instead of refunding twice. The amount is converted with the currency Stripe charged in. |
 | Cancel | `CancelPaymentAsync` expires an open Checkout Session so the payer can no longer pay through it. An already expired session answers `AlreadyCancelled`; a completed or paid one, or one Stripe does not know, answers `NotCancellable` (a refund is the way back). |
+| Stored credentials | `IStoredCredentialPlugin`: customers, cards saved on Stripe's page, listing, default and removal, and off session charges with typed outcomes and an idempotent lookup. See Stored credentials below. |
 | Webhooks | The plugin receives Stripe's webhook through the host's callback route, verifies the `Stripe-Signature` header (HMAC-SHA256, constant-time compare, five minute tolerance) over the raw body, drops a redelivery and answers `200` or `400` as plain text. See Webhooks below. |
 
 ## Install
@@ -63,9 +64,37 @@ What the plugin does with a delivery:
 - An event type the plugin does not act on is answered `200`, so Stripe does not keep retrying it.
 - The SDK gives a callback no way to settle a payment, so the webhook never decides a payment's state. Payments settle through `GetStatusAsync`, which the host's reconciliation polls and which always reads Stripe's own state.
 
+## Stored credentials
+
+The plugin implements the SDK's `IStoredCredentialPlugin` (the `storedCredentials` capability in `plugin.json`), so the host can keep a client's card at Stripe and charge it for renewals without the payer present. The host keeps the consent, the per invoice claim and the renewal policy; the plugin holds the Stripe part. The secret key needs write access to customers, payment methods, PaymentIntents and Checkout Sessions (a restricted `rk_` key must allow them).
+
+| Step | How it works at Stripe |
+|---|---|
+| Customer | `EnsureCustomerAsync` searches customers by the host's client reference (kept in the metadata as `clientReference`) and checks the reference of each hit exactly. With none found it creates the customer with an `Idempotency-Key` built from the reference and the contact details, so a repeat within a day answers the same customer. A client reference is 1 to 128 letters, digits and `. _ : -`. |
+| Save a card | `BeginSaveMethodAsync` opens a Checkout Session in `setup` mode for the customer (cards only) and returns it in `Redirect` mode with `RedirectUrl`, so the payer types the card on Stripe's page and the card number never passes through the plugin or the host. Stripe creates the SetupIntent behind the session for off session use. The return address must be https. |
+| Finish saving | `CompleteSaveMethodAsync` only reads the session and its SetupIntent, so it can be repeated and always answers the same card. An open, expired, unknown or malformed session id answers `Saved = false` and never throws. |
+| List, default, remove | `ListMethodsAsync` lists the customer's cards live (brand through a table, last four digits, expiry, default flag). `SetDefaultMethodAsync` sets `invoice_settings.default_payment_method`. `RemoveMethodAsync` detaches the card. A card that is not attached to the customer is never changed or detached. |
+| Charge | `ChargeAsync` creates a PaymentIntent with `confirm=true` and `off_session=true` for the saved card. The host's idempotency key is sent as `Idempotency-Key: storedcharge-<key>` and stored in the intent's metadata as `hostChargeKey`. The currency must be the one the plugin instance is set to, and the amount is converted in the same place as for Checkout. |
+| Declined | A card the issuer declines (`card_declined` and every other card error except the next one) is a `Declined` outcome, not an exception. |
+| Authentication | When the issuer asks for authentication (`authentication_required`) the same intent is confirmed again with the payer present and the host's return address. Stripe then names its authentication page, and the outcome is `ActionRequired` with that page. Without a return address the charge is `Declined`. After the payer authenticates, `FindChargeAsync` reports the settled outcome. |
+| Recovery | `FindChargeAsync` reads the customer's PaymentIntents, newest first, 100 a page, and finds the intent whose metadata carries the key. `Found = false` is answered only after the whole list was read; if the customer has more than 2000 intents, or Stripe fails, it raises. |
+
+A charge is reported as `Succeeded` only with the intent's own id, a positive amount received and a currency the plugin offers, and only when the intent belongs to the customer and carries the key that was asked about. Anything less is `Pending` with a warning, which the host never treats as paid. A 429 or a 5xx, a timeout and a broken connection are raised (`StripeApiException`), because it is then unknown whether money moved.
+
+### Imported ids
+
+The host may hand the plugin a customer id and a payment method id that came from an import. Both are checked before use: a customer id is `cus_` and a payment method id is `pm_` followed by letters, digits and underscores, so neither can alter a request path. Before a charge, a default change or a detach, the payment method is read and must be a card attached to that customer. A card attached to nobody, to another customer or unknown to Stripe is declined for a charge and refused for a default change; removing it does nothing.
+
+### Limits
+
+- Cards only. A saved method of another type is not charged.
+- `ListMethodsAsync` lists up to 100 cards of a customer.
+- The customer search is eventually consistent at Stripe (a new customer can take up to a minute to appear), so the create call's key is the protection against a duplicate customer within a day.
+- The plugin does not use `PaymentInstruction.SavePaymentMethod`: a card is saved through the setup page above, not during a payment.
+
 ## Not covered
 
-Stripe's card element embedded in host pages, saved payment methods and off session charges. Those need the host's front end and the stored credential contract and are not part of this plugin.
+Stripe's card element embedded in host pages (the plugin has no front end part, so the save mode is always a redirect), and saving a card during a Checkout payment.
 
 ## Develop
 

@@ -2,6 +2,7 @@ using Hostpanel.Sdk.Base;
 using Hostpanel.Sdk.Plugins.Endpoints;
 using Hostpanel.Sdk.Plugins.Enums;
 using Hostpanel.Sdk.Plugins.Payment;
+using Hostpanel.Sdk.Plugins.StoredCredentials;
 using Innovayse.Hostpanel.Plugins.Stripe.Application.Interfaces;
 using Innovayse.Hostpanel.Plugins.Stripe.Domain;
 using Innovayse.Hostpanel.Plugins.Stripe.Domain.Enums;
@@ -18,11 +19,13 @@ namespace Innovayse.Hostpanel.Plugins.Stripe.Application;
 /// hosted page, comes back to the host's return address, and the host reads the result with
 /// <see cref="GetStatusAsync"/>. This is the entry point named in <c>plugin.json</c>: it holds the payment use cases
 /// (create, status, refund, cancel) against <see cref="IStripeApi"/> and is the one place that composes the
-/// Infrastructure client, since the host builds the plugin from its configuration. It also answers the Stripe webhook
+/// Infrastructure client, since the host builds the plugin from its configuration. It also keeps cards at Stripe and
+/// charges them without the payer present (<see cref="IStoredCredentialPlugin"/>), through <see cref="IStripeStoredApi"/>
+/// and the two services that hold those use cases. It also answers the Stripe webhook
 /// the host forwards to the callback route declared in <c>plugin.json</c> (<see cref="IPluginEndpoints"/>). Configured
 /// from the admin Integrations page via <c>integration:stripe:*</c> settings.
 /// </summary>
-public sealed class StripePaymentGateway : PaymentGatewayBase, IPaymentCancelPlugin, IPluginEndpoints
+public sealed class StripePaymentGateway : PaymentGatewayBase, IPaymentCancelPlugin, IStoredCredentialPlugin, IPluginEndpoints
 {
     /// <summary>The plugin id as declared in plugin.json.</summary>
     public const string PluginId = "stripe";
@@ -123,8 +126,8 @@ public sealed class StripePaymentGateway : PaymentGatewayBase, IPaymentCancelPlu
         var client = CreateClient();
         var currency = RequireCurrency();
         var amount = StripeAmount.ToStripe(instruction.AmountMinor, currency);
-        var orderNumber = Truncate(instruction.OrderNumber, MaxReferenceLength);
-        var productName = Truncate(
+        var orderNumber = StripeText.Truncate(instruction.OrderNumber, MaxReferenceLength);
+        var productName = StripeText.Truncate(
             string.IsNullOrWhiteSpace(instruction.Description) ? $"Order {orderNumber}" : instruction.Description.Trim(),
             MaxProductNameLength);
 
@@ -255,6 +258,63 @@ public sealed class StripePaymentGateway : PaymentGatewayBase, IPaymentCancelPlu
         return await endpoint.HandleAsync(call, ct);
     }
 
+    /// <inheritdoc/>
+    public async Task<CredentialCustomerResult> EnsureCustomerAsync(CredentialCustomerContext context, CancellationToken ct)
+    {
+        return await CreateSavedMethodService().EnsureCustomerAsync(context, ct);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The session is a Stripe Checkout page in setup mode, so the mode is <see cref="SaveMethodMode.Redirect"/>: the
+    /// payer enters the card on Stripe's page and no front end part of the plugin is needed.
+    /// </remarks>
+    public async Task<SaveMethodSession> BeginSaveMethodAsync(SaveMethodContext context, CancellationToken ct)
+    {
+        return await CreateSavedMethodService().BeginSaveMethodAsync(context, ct);
+    }
+
+    /// <inheritdoc/>
+    public async Task<SavedMethodResult> CompleteSaveMethodAsync(string sessionId, CancellationToken ct)
+    {
+        return await CreateSavedMethodService().CompleteSaveMethodAsync(sessionId, ct);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Charges the card off session with a PaymentIntent, passing the host's key to Stripe as the
+    /// <c>Idempotency-Key</c>. A card the issuer declined is <see cref="StoredChargeOutcome.Declined"/>; one that needs
+    /// the payer to authenticate is <see cref="StoredChargeOutcome.ActionRequired"/> with Stripe's page.
+    /// </remarks>
+    public async Task<StoredChargeResult> ChargeAsync(StoredChargeInstruction instruction, CancellationToken ct)
+    {
+        return await CreateChargeService().ChargeAsync(instruction, ct);
+    }
+
+    /// <inheritdoc/>
+    public async Task<StoredChargeLookup> FindChargeAsync(string customerRef, string idempotencyKey, CancellationToken ct)
+    {
+        return await CreateChargeService().FindChargeAsync(customerRef, idempotencyKey, ct);
+    }
+
+    /// <inheritdoc/>
+    public async Task<IReadOnlyList<SavedMethod>> ListMethodsAsync(string customerRef, CancellationToken ct)
+    {
+        return await CreateSavedMethodService().ListMethodsAsync(customerRef, ct);
+    }
+
+    /// <inheritdoc/>
+    public async Task SetDefaultMethodAsync(string customerRef, string methodRef, CancellationToken ct)
+    {
+        await CreateSavedMethodService().SetDefaultMethodAsync(customerRef, methodRef, ct);
+    }
+
+    /// <inheritdoc/>
+    public async Task RemoveMethodAsync(string customerRef, string methodRef, CancellationToken ct)
+    {
+        await CreateSavedMethodService().RemoveMethodAsync(customerRef, methodRef, ct);
+    }
+
     /// <summary>Refunds the payment of a paid Checkout Session.</summary>
     /// <param name="gatewayOrderId">The Checkout Session id.</param>
     /// <param name="amountMinor">The amount in ISO minor units.</param>
@@ -347,10 +407,26 @@ public sealed class StripePaymentGateway : PaymentGatewayBase, IPaymentCancelPlu
             : null;
     }
 
-    /// <summary>Builds the Stripe client from the saved secret key.</summary>
+    /// <summary>Builds the Stripe Checkout and refund client from the saved secret key.</summary>
     /// <returns>The Stripe API port, implemented by the Infrastructure client.</returns>
     /// <exception cref="InvalidOperationException">The secret key is not set, or is not a secret or restricted key.</exception>
     private IStripeApi CreateClient()
+    {
+        return new StripeApiClient(CreateTransport());
+    }
+
+    /// <summary>Builds the Stripe stored credential client from the saved secret key.</summary>
+    /// <returns>The stored credential port, implemented by the Infrastructure client.</returns>
+    /// <exception cref="InvalidOperationException">The secret key is not set, or is not a secret or restricted key.</exception>
+    private IStripeStoredApi CreateStoredClient()
+    {
+        return new StripeStoredClient(CreateTransport());
+    }
+
+    /// <summary>Builds the transport every Stripe call goes through from the saved secret key.</summary>
+    /// <returns>The transport, which holds the key and sends it in the <c>Authorization</c> header only.</returns>
+    /// <exception cref="InvalidOperationException">The secret key is not set, or is not a secret or restricted key.</exception>
+    private StripeTransport CreateTransport()
     {
         var key = GetConfig(StripeConfigKeys.SecretKey)?.Trim();
         if (string.IsNullOrEmpty(key))
@@ -364,7 +440,23 @@ public sealed class StripePaymentGateway : PaymentGatewayBase, IPaymentCancelPlu
             throw new InvalidOperationException("Stripe secret_key must be a secret (sk_) or restricted (rk_) key.");
         }
 
-        return new StripeApiClient(_http, key);
+        return new StripeTransport(_http, key, _clock);
+    }
+
+    /// <summary>Builds the use cases that keep a client's cards at Stripe.</summary>
+    /// <returns>The service, working against the stored credential client.</returns>
+    /// <exception cref="InvalidOperationException">The secret key is not set, or is not a secret or restricted key.</exception>
+    private StripeSavedMethodService CreateSavedMethodService()
+    {
+        return new StripeSavedMethodService(CreateStoredClient(), _logger);
+    }
+
+    /// <summary>Builds the use cases that charge a saved card.</summary>
+    /// <returns>The service, charging in the currency this instance is set to.</returns>
+    /// <exception cref="InvalidOperationException">The secret key is not set, or is not a secret or restricted key.</exception>
+    private StripeStoredChargeService CreateChargeService()
+    {
+        return new StripeStoredChargeService(CreateStoredClient(), ConfiguredAlpha(), _logger);
     }
 
     /// <summary>Reads the configured currency, defaulting when none is saved.</summary>
@@ -392,14 +484,5 @@ public sealed class StripePaymentGateway : PaymentGatewayBase, IPaymentCancelPlu
     private static string LocaleFor(string? language)
     {
         return language is not null && SupportedLocales.Contains(language.Trim()) ? language.Trim().ToLowerInvariant() : AutoLocale;
-    }
-
-    /// <summary>Cuts a text to a length Stripe accepts.</summary>
-    /// <param name="value">The text.</param>
-    /// <param name="max">The longest length allowed.</param>
-    /// <returns>The text, shortened when it was longer than <paramref name="max"/>.</returns>
-    private static string Truncate(string value, int max)
-    {
-        return value.Length <= max ? value : value[..max];
     }
 }
