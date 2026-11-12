@@ -5,6 +5,7 @@ using Hostpanel.Sdk.Plugins.Endpoints;
 using Hostpanel.Sdk.Plugins.Enums;
 using Hostpanel.Sdk.Plugins.Manifest;
 using Hostpanel.Sdk.Plugins.Payment;
+using Hostpanel.Sdk.Plugins.StoredCredentials;
 using Innovayse.Hostpanel.Plugins.Stripe.Application;
 using Innovayse.Hostpanel.Plugins.Stripe.Domain;
 using Innovayse.Hostpanel.Plugins.Stripe.Infrastructure.Configuration;
@@ -43,9 +44,23 @@ public sealed class PluginManifestTests
         manifest.Id.Should().Be(StripePaymentGateway.PluginId);
         manifest.Type.Should().Be(PluginType.Payment);
         manifest.SdkVersion.Should().Be("1.0");
-        manifest.Capabilities.Should().Equal(PluginCapabilities.Endpoints);
+        manifest.Capabilities.Should().Equal(PluginCapabilities.Endpoints, PluginCapabilities.StoredCredentials);
         manifest.Api.Client.Should().BeEmpty();
         manifest.Api.Admin.Should().BeEmpty();
+    }
+
+    /// <summary>
+    /// The capability storedCredentials is listed exactly because the entry point implements the stored credential
+    /// interface, and the pages the payer is sent to are among the external origins the manifest declares.
+    /// </summary>
+    [Fact]
+    public void Manifest_DeclaresTheStoredCredentialCapabilityTheCodeImplements()
+    {
+        var manifest = Read();
+
+        typeof(IStoredCredentialPlugin).IsAssignableFrom(typeof(StripePaymentGateway)).Should().BeTrue();
+        manifest.Capabilities.Should().Contain(PluginCapabilities.StoredCredentials);
+        manifest.ExternalOrigins.Should().BeEquivalentTo("https://checkout.stripe.com", "https://hooks.stripe.com");
     }
 
     /// <summary>The webhook is declared as a callback route, with no permission and no streaming, and the entry point answers it as an endpoint plugin.</summary>

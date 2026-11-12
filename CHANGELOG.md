@@ -6,11 +6,26 @@ All notable changes to this plugin are documented here. The format follows
 
 ## [Unreleased]
 
-## [1.0.3] - 2026-11-12
+## [1.1.0] - 2026-11-12
+
+### Added
+
+- Stored credentials (`IStoredCredentialPlugin`, listed as the `storedCredentials` capability in `plugin.json`): the host can keep a client's card at Stripe and charge it for renewals without the payer present. Nothing about the existing Checkout payment, refund, cancel or webhook behaviour changes.
+- `EnsureCustomerAsync` finds the Stripe customer stored under the host's client reference, or creates it. The reference is kept in the customer's metadata and checked exactly on every search hit, and the create call carries an `Idempotency-Key`, so asking twice answers one customer even while Stripe's search does not show a new customer yet.
+- `BeginSaveMethodAsync` and `CompleteSaveMethodAsync` save a card on Stripe's own page: a Checkout Session in setup mode, which creates the SetupIntent for off session use. The mode is `Redirect`, so no front end part is needed and no card number ever passes through the plugin or the host. Completing a session only reads it, so it can be repeated; an abandoned, expired or unknown session answers not saved.
+- `ListMethodsAsync`, `SetDefaultMethodAsync` and `RemoveMethodAsync` read and change the cards of a customer live at Stripe. Only a card attached to the customer is ever charged, made the default or detached, so an imported customer id or payment method id (the `cus_` and `pm_` prefixes) is checked for its shape and for being attached to that customer before use.
+- `ChargeAsync` charges a saved card with a PaymentIntent confirmed off session. It first looks the host's key up among the customer's intents and answers the intent it finds, because Stripe forgets an `Idempotency-Key` after 24 hours and a late repeat would otherwise charge twice; only when none carries the key does it create one. The key reaches Stripe as the `Idempotency-Key` and is kept in the intent's metadata. A refusal is a `Declined` outcome only for a code Stripe documents as final (`card_declined` with its decline codes, `expired_card`, `incorrect_cvc`, `insufficient_funds` and the other card codes); a failure Stripe documents as passing (`processing_error`, `try_again_later`, `issuer_not_available`, `rate_limit`, `lock_timeout`, `api_error`) is `Pending`; a code in no table, or none, is raised because it is unknown whether the charge was refused. A card that needs the payer to authenticate (`authentication_required`, `authentication_not_handled`) is confirmed again with the payer present, which makes Stripe name its authentication page, and the outcome is `ActionRequired` with that page. A charge is reported as taken only with a positive amount in a currency the plugin offers and the id of the intent that carries the host's key and customer; anything less stays pending with a warning.
+- `FindChargeAsync` reads the customer's PaymentIntents (a list, which is read at once, unlike a search) and finds the charge a key made. It answers not found only after reading the list to its end and raises a `StripeApiException` instead (kind `LookupIncomplete`) when the list is longer than it reads or Stripe fails.
+- One transport for every Stripe call: the answer is read with the headers first and at most 1 MiB, it must come from `api.stripe.com` over https, a call that takes longer than 30 seconds on the clock ends as a timeout, a broken body is a transport failure, and a 429 or a 5xx is a typed failure (`RateLimited`, `ServerError`). Error types and codes from Stripe are kept only when they are plain machine words, and no failure carries an inner exception.
+
+### Changed
+
+- Built against `Hostpanel.Sdk` 3.1.0, the first published version that carries the stored credential contract (it is unchanged in 3.5.0 and 3.6.0), which was already the pin.
+- `plugin.json` lists `https://hooks.stripe.com` among the external origins, the page Stripe uses to authenticate a payer.
 
 ### Fixed
 
-- A session Stripe calls paid is reported as paid only when Stripe states a positive amount in a currency the plugin offers and the session is the one the host asked about. Otherwise the payment stays pending and a warning is logged, so the host never settles an invoice on an amount or currency it cannot check.
+- A session Stripe calls paid is reported as paid only when Stripe states a positive amount in a currency the plugin offers and the session is the one the host asked about. Otherwise the payment stays pending and a warning is logged, so the host never settles an invoice on an amount or currency it cannot check. The charge of a saved card uses the same rule.
 
 ## [1.0.2] - 2026-11-11
 

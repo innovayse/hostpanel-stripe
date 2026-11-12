@@ -180,6 +180,25 @@ public sealed class StripeWebhookEndpointTests
         _store.Writes.Should().Be(0);
     }
 
+    /// <summary>
+    /// A completed Checkout Session in setup mode, for a session the host never opened, is acknowledged and changes
+    /// nothing: it carries no payment, no amount and no order, and the plugin calls nothing in answer.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task Handle_IgnoresASetupSessionOfAnUnknownSessionSafelyAsync()
+    {
+        const string body =
+            """{"id":"evt_8","type":"checkout.session.completed","data":{"object":{"id":"cs_test_setup_unknown","mode":"setup","status":"complete","payment_status":"no_payment_required","customer":"cus_Unknown9","setup_intent":"seti_Unknown9"}}}""";
+
+        var reply = await DeliverAsync(CallWith(body, Sign(body, Now)));
+
+        reply.Status.Should().Be(200);
+        TextOf(reply).Should().Be("OK");
+        _harness.Stripe.Requests.Should().BeEmpty();
+        _store.Values["stripe:event:evt_8"].Should().Be("SessionPending;cs_test_setup_unknown");
+    }
+
     /// <summary>With no webhook secret saved nothing can be verified, so every delivery is refused.</summary>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Fact]

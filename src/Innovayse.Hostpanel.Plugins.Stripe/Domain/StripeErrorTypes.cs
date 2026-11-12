@@ -15,6 +15,15 @@ internal static class StripeErrorTypes
     /// <summary>Stripe answered, but the body was not a JSON object of the expected shape.</summary>
     public const string InvalidResponse = "invalid_response";
 
+    /// <summary>The answer came from another host than the one that was called.</summary>
+    public const string RedirectedAway = "redirected_away";
+
+    /// <summary>A lookup ended before it read every object it needed to.</summary>
+    public const string LookupIncomplete = "lookup_incomplete";
+
+    /// <summary>An attempt failed with a code the plugin does not know.</summary>
+    public const string UnrecognizedRefusal = "unrecognized_refusal";
+
     /// <summary>Stripe's <c>error.code</c> for an object that does not exist.</summary>
     public const string ResourceMissing = "resource_missing";
 
