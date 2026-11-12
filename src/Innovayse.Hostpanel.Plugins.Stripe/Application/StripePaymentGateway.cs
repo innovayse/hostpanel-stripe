@@ -128,10 +128,22 @@ public sealed class StripePaymentGateway
 
         // The order number is unique per attempt, so a retried call after a timeout opens no second session; the hash
         // of the amount, currency and return address makes a changed request a new key instead of a stale session.
-        var key = StripeIdempotency.CheckoutKey(orderNumber, instruction.AmountMinor, currency, instruction.ReturnUrl);
+        // The card is saved only on a customer the host got from EnsureCustomerAsync, and only when it asked for it.
+        var customerId = instruction.SavePaymentMethod && StripeIds.IsCustomer(instruction.CustomerRef)
+            ? instruction.CustomerRef
+            : null;
+        var key = StripeIdempotency.CheckoutKey(
+            orderNumber, instruction.AmountMinor, currency, instruction.ReturnUrl, customerId);
         var session = await client.CreateCheckoutSessionAsync(
             new StripeCheckoutInstruction(
-                orderNumber, productName, instruction.ReturnUrl, currency, amount, LocaleFor(instruction.Language), key),
+                orderNumber,
+                productName,
+                instruction.ReturnUrl,
+                currency,
+                amount,
+                LocaleFor(instruction.Language),
+                customerId,
+                key),
             ct);
         if (string.IsNullOrEmpty(session.Url))
         {

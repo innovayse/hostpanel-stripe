@@ -6,9 +6,17 @@ All notable changes to this plugin are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-11-12
+
 ### Changed
 
+- Built against `Hostpanel.Sdk` 3.7.0 (it was 3.1.0). The stored credential contract is unchanged in 3.5.0, 3.6.0 and 3.7.0, so the plugin loads on the same hosts as before.
+- The transport sends and reads through the SDK's `PluginHttp`: the bounded read of an answer, the deadline and the check of the host an answer came from are no longer written by hand here. A refused or dropped connection, a timeout, an answer that is too large and an answer from another host are still raised as a `StripeApiException` of the same kinds. The sending and the reading of the body each have thirty seconds, where one thirty second deadline once covered both. A redirect answer is never followed and is reported as a refusal; the plugin tests now run the SDK's redirect contract.
 - The lookup of a charge by the host's key (`FindChargeAsync`, and the lookup `ChargeAsync` makes before it charges) no longer reads up to 2000 intents and then gives up for good. It reads the customer's newest 100 PaymentIntents from the list, which Stripe answers at once, and when the customer has older intents it makes one search on the customer and the key, so a customer with a very long history can be retried and the lookup is at most two calls. Not found is answered only when the list reached its end or the search found no intent with the key. The lookup still raises a `StripeApiException` (kind `LookupIncomplete`) when the customer has older intents and the key contains a quote or a backslash, or the search holds more matches than it returned. Stripe's search lags behind writes (under a minute normally, up to an hour in an outage) and is not available to businesses in India; the README lists this and the assumption the plugin makes about it.
+
+### Added
+
+- A payment that asks to save the method (`SavePaymentMethod`) and carries the Stripe customer the host got from `EnsureCustomerAsync` (`CustomerRef`) is opened for that customer, with the card kept for later off session use. The saved card lands on the customer that `ChargeAsync` charges. The customer is part of the idempotency key. A payment without the request, or with a reference that is not a Stripe customer id, stays a plain one-off payment. The setup mode flow (`BeginSaveMethodAsync`) is unchanged.
 
 ### Fixed
 
@@ -28,7 +36,7 @@ All notable changes to this plugin are documented here. The format follows
 
 ### Changed
 
-- Built against `Hostpanel.Sdk` 3.1.0, the first published version that carries the stored credential contract (it is unchanged in 3.5.0 and 3.6.0), which was already the pin.
+- Built against `Hostpanel.Sdk` 3.1.0, the first published version that carries the stored credential contract (it is unchanged in 3.5.0, 3.6.0 and 3.7.0), which was already the pin.
 - `plugin.json` lists `https://hooks.stripe.com` among the external origins, the page Stripe uses to authenticate a payer.
 
 ### Fixed

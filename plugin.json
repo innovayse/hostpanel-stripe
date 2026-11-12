@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "stripe",
   "name": "Stripe",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "author": "Innovayse",
   "description": "Card payments through Stripe Checkout, with refunds, and saved cards charged for renewals.",
   "type": "Payment",

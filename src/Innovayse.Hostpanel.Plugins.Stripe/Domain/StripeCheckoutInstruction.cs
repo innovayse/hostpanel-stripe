@@ -7,6 +7,9 @@ namespace Innovayse.Hostpanel.Plugins.Stripe.Domain;
 /// <param name="Currency">The currency as an upper-case alpha code.</param>
 /// <param name="Amount">The amount in Stripe's units for <paramref name="Currency"/>.</param>
 /// <param name="Locale">The hosted page language, or <c>auto</c> to let Stripe detect it.</param>
+/// <param name="CustomerId">
+/// The Stripe customer the card is saved on for later off session charges, or null for a plain one-off payment.
+/// </param>
 /// <param name="IdempotencyKey">Makes a retried call open no second session.</param>
 internal sealed record StripeCheckoutInstruction(
     string OrderNumber,
@@ -15,4 +18,5 @@ internal sealed record StripeCheckoutInstruction(
     string Currency,
     long Amount,
     string Locale,
+    string? CustomerId,
     string IdempotencyKey);

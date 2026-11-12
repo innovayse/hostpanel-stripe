@@ -8,7 +8,7 @@
 
 **Where to get it.** This plugin has its own page on the [plugin marketplace](https://plugins-hostpanel.innovayse.com/plugins/stripe). **Configuration.** The settings are listed below. For how payment gateways are set up and how online payments are confirmed, see the [payment gateway guide](https://hostpanel.innovayse.com/docs/payments/gateways) in the Hostpanel documentation.
 
-Published by Innovayse. Card payments through [Stripe Checkout](https://docs.stripe.com/payments/checkout) for [Hostpanel](https://github.com/innovayse/hostpanel), as an installable payment plugin. It is built only against the published [`Hostpanel.Sdk`](https://www.nuget.org/packages/Hostpanel.Sdk) package (pinned to 3.1.0) and does not reference the host.
+Published by Innovayse. Card payments through [Stripe Checkout](https://docs.stripe.com/payments/checkout) for [Hostpanel](https://github.com/innovayse/hostpanel), as an installable payment plugin. It is built only against the published [`Hostpanel.Sdk`](https://www.nuget.org/packages/Hostpanel.Sdk) package (pinned to 3.7.0) and does not reference the host.
 
 ## What it does
 

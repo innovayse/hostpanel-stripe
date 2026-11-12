@@ -35,21 +35,24 @@ internal static class StripeIdempotency
 
     /// <summary>
     /// Builds the key for opening a session. The same order, amount, currency and return address give the same key, so a
-    /// retry after a timeout opens no second session; a changed amount, currency or return address gives a new key, so
-    /// Stripe never answers a different request with the first one's session.
+    /// retry after a timeout opens no second session; a changed amount, currency, return address or customer gives a new
+    /// key, so Stripe never answers a different request with the first one's session, and a card is never saved on the
+    /// customer of an earlier attempt.
     /// </summary>
     /// <param name="orderNumber">The merchant order number, already cut to the length Stripe accepts.</param>
     /// <param name="amountMinor">The amount in ISO minor units.</param>
     /// <param name="currency">The upper-case alpha currency code.</param>
     /// <param name="returnUrl">The return address sent to Stripe.</param>
+    /// <param name="customerId">The customer the card is saved on, or null for a payment that saves none.</param>
     /// <returns>The key, at most 226 characters (Stripe allows 255).</returns>
-    public static string CheckoutKey(string orderNumber, long amountMinor, string currency, string returnUrl)
+    public static string CheckoutKey(string orderNumber, long amountMinor, string currency, string returnUrl, string? customerId)
     {
         var text = string.Join(
             FieldSeparator,
             amountMinor.ToString(CultureInfo.InvariantCulture),
             currency,
-            returnUrl);
+            returnUrl,
+            customerId ?? string.Empty);
         var digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
         return $"{CheckoutPrefix}{orderNumber}-{digest[..DigestLength]}";
     }

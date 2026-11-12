@@ -86,6 +86,67 @@ public sealed class StripePaymentGatewayTests
             .And.Contain("locale=ru");
     }
 
+    /// <summary>
+    /// A payment that asks to save the method and names a customer is opened for that customer with the card kept for
+    /// off session use, and the customer is part of the idempotency key.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task CreatePaymentAsync_SaveMethodWithACustomer_AttachesTheCardToThatCustomerAsync()
+    {
+        _stripe.Enqueue(OpenSession);
+        _stripe.Enqueue(OpenSession);
+
+        await CreateGateway().CreatePaymentAsync(
+            Instruction() with { SavePaymentMethod = true, CustomerRef = "cus_Test1" }, CancellationToken.None);
+        await CreateGateway().CreatePaymentAsync(Instruction(), CancellationToken.None);
+
+        var saving = _stripe.Requests[0];
+        saving.Body.Should().Contain("customer=cus_Test1")
+            .And.Contain("payment_intent_data%5Bsetup_future_usage%5D=off_session");
+        saving.IdempotencyKey.Should().NotBe(_stripe.Requests[1].IdempotencyKey);
+    }
+
+    /// <summary>
+    /// Without a request to save the method the customer is never put on the session, so a one-off payment cannot
+    /// leave a card on a customer.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task CreatePaymentAsync_ACustomerWithoutSaveMethod_IsAPlainPaymentAsync()
+    {
+        _stripe.Enqueue(OpenSession);
+
+        await CreateGateway().CreatePaymentAsync(
+            Instruction() with { SavePaymentMethod = false, CustomerRef = "cus_Test1" }, CancellationToken.None);
+
+        _stripe.Requests.Should().ContainSingle().Which.Body
+            .Should().NotContain("customer=").And.NotContain("setup_future_usage");
+    }
+
+    /// <summary>
+    /// A save request whose customer reference is missing or is not a Stripe customer id opens a plain payment, so a
+    /// value of another shape never reaches the request.
+    /// </summary>
+    /// <param name="customerRef">A missing or malformed customer reference.</param>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("client-7")]
+    [InlineData("pm_Test1")]
+    [InlineData("cus_Test1&amount=1")]
+    public async Task CreatePaymentAsync_SaveMethodWithoutAValidCustomer_IsAPlainPaymentAsync(string? customerRef)
+    {
+        _stripe.Enqueue(OpenSession);
+
+        await CreateGateway().CreatePaymentAsync(
+            Instruction() with { SavePaymentMethod = true, CustomerRef = customerRef }, CancellationToken.None);
+
+        _stripe.Requests.Should().ContainSingle().Which.Body
+            .Should().NotContain("customer=").And.NotContain("setup_future_usage");
+    }
+
     /// <summary>A currency Stripe prices differently from ISO has its amount converted on the way out.</summary>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Fact]
