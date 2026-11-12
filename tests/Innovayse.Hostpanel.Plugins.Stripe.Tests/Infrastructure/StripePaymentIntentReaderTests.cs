@@ -55,19 +55,19 @@ public sealed class StripePaymentIntentReaderTests
     /// <param name="declineCode">The decline code, or null.</param>
     /// <param name="expected">The reason.</param>
     [Theory]
-    [InlineData("card_declined", null, StripePaymentError.Declined)]
-    [InlineData("card_declined", "insufficient_funds", StripePaymentError.Declined)]
-    [InlineData("card_declined", "try_again_later", StripePaymentError.Retryable)]
-    [InlineData("processing_error", null, StripePaymentError.Retryable)]
-    [InlineData("authentication_not_handled", null, StripePaymentError.AuthenticationRequired)]
-    [InlineData("expired_card", null, StripePaymentError.Declined)]
-    [InlineData("a_code_added_after_this_was_written", null, StripePaymentError.Unrecognized)]
+    [InlineData("card_declined", null, "Declined")]
+    [InlineData("card_declined", "insufficient_funds", "Declined")]
+    [InlineData("card_declined", "try_again_later", "Retryable")]
+    [InlineData("processing_error", null, "Retryable")]
+    [InlineData("authentication_not_handled", null, "AuthenticationRequired")]
+    [InlineData("expired_card", null, "Declined")]
+    [InlineData("a_code_added_after_this_was_written", null, "Unrecognized")]
     public void FromJson_ReadsTheReasonFromTheCodeAndTheDeclineCode(
-        string code, string? declineCode, StripePaymentError expected)
+        string code, string? declineCode, string expected)
     {
         var json = StripeSamples.Intent("requires_payment_method", errorCode: code, declineCode: declineCode);
 
-        StripePaymentIntentReader.FromJson(StripeSamples.Parse(json)).Error.Should().Be(expected);
+        StripePaymentIntentReader.FromJson(StripeSamples.Parse(json)).Error.ToString().Should().Be(expected);
     }
 
     /// <summary>

@@ -52,19 +52,19 @@ public sealed class StripeRefusalCodesTests
     /// <param name="declineCode">The decline code, or null.</param>
     /// <param name="expected">The meaning.</param>
     [Theory]
-    [InlineData(null, StripePaymentError.Declined)]
-    [InlineData("generic_decline", StripePaymentError.Declined)]
-    [InlineData("insufficient_funds", StripePaymentError.Declined)]
-    [InlineData("lost_card", StripePaymentError.Declined)]
-    [InlineData("approve_with_id", StripePaymentError.Retryable)]
-    [InlineData("issuer_not_available", StripePaymentError.Retryable)]
-    [InlineData("processing_error", StripePaymentError.Retryable)]
-    [InlineData("reenter_transaction", StripePaymentError.Retryable)]
-    [InlineData("try_again_later", StripePaymentError.Retryable)]
-    [InlineData("a_decline_code_added_later", StripePaymentError.Unrecognized)]
-    public void Classify_ACardDeclined_IsDecidedByItsDeclineCode(string? declineCode, StripePaymentError expected)
+    [InlineData(null, "Declined")]
+    [InlineData("generic_decline", "Declined")]
+    [InlineData("insufficient_funds", "Declined")]
+    [InlineData("lost_card", "Declined")]
+    [InlineData("approve_with_id", "Retryable")]
+    [InlineData("issuer_not_available", "Retryable")]
+    [InlineData("processing_error", "Retryable")]
+    [InlineData("reenter_transaction", "Retryable")]
+    [InlineData("try_again_later", "Retryable")]
+    [InlineData("a_decline_code_added_later", "Unrecognized")]
+    public void Classify_ACardDeclined_IsDecidedByItsDeclineCode(string? declineCode, string expected)
     {
-        StripeRefusalCodes.Classify("card_declined", declineCode).Should().Be(expected);
+        StripeRefusalCodes.Classify("card_declined", declineCode).ToString().Should().Be(expected);
     }
 
     /// <summary>
