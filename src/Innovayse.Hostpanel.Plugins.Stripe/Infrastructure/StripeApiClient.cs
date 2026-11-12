@@ -17,6 +17,11 @@ internal sealed class StripeApiClient : IStripeApi
     /// <summary>Checkout Session mode for a one-off payment.</summary>
     private const string PaymentMode = "payment";
 
+    /// <summary>
+    /// The value that makes Stripe keep the card of a payment on its customer for later charges without the payer.
+    /// </summary>
+    private const string OffSessionUsage = "off_session";
+
     /// <summary>Quantity of the single line item.</summary>
     private const string SingleQuantity = "1";
 
@@ -53,6 +58,14 @@ internal sealed class StripeApiClient : IStripeApi
             new("payment_intent_data[metadata][orderNumber]", instruction.OrderNumber),
             new("locale", instruction.Locale),
         };
+
+        if (instruction.CustomerId is not null)
+        {
+            // The card is attached to this customer and kept for off session use, so it is the card the stored charge
+            // service later charges for the same customer.
+            form.Add(new("customer", instruction.CustomerId));
+            form.Add(new("payment_intent_data[setup_future_usage]", OffSessionUsage));
+        }
 
         var response = await _transport.SendAsync(HttpMethod.Post, SessionsPath, form, instruction.IdempotencyKey, ct);
         return ReadSession(response);

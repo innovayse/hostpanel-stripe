@@ -12,26 +12,31 @@ public sealed class StripeIdempotencyTests
     [Fact]
     public void CheckoutKey_IsStableForTheSameRequest()
     {
-        StripeIdempotency.CheckoutKey("INV7", 1001, "USD", ReturnUrl)
-            .Should().Be(StripeIdempotency.CheckoutKey("INV7", 1001, "USD", ReturnUrl));
+        StripeIdempotency.CheckoutKey("INV7", 1001, "USD", ReturnUrl, "cus_Test1")
+            .Should().Be(StripeIdempotency.CheckoutKey("INV7", 1001, "USD", ReturnUrl, "cus_Test1"));
     }
 
-    /// <summary>A changed amount, currency or return address gives another key, so Stripe never replays a stale session.</summary>
+    /// <summary>
+    /// A changed amount, currency, return address or customer gives another key, so Stripe never replays a stale
+    /// session.
+    /// </summary>
     [Fact]
     public void CheckoutKey_ChangesWhenAnythingSentChanges()
     {
-        var baseline = StripeIdempotency.CheckoutKey("INV7", 1001, "USD", ReturnUrl);
+        var baseline = StripeIdempotency.CheckoutKey("INV7", 1001, "USD", ReturnUrl, "cus_Test1");
 
-        StripeIdempotency.CheckoutKey("INV7", 1002, "USD", ReturnUrl).Should().NotBe(baseline);
-        StripeIdempotency.CheckoutKey("INV7", 1001, "EUR", ReturnUrl).Should().NotBe(baseline);
-        StripeIdempotency.CheckoutKey("INV7", 1001, "USD", ReturnUrl + "&x=1").Should().NotBe(baseline);
+        StripeIdempotency.CheckoutKey("INV7", 1002, "USD", ReturnUrl, "cus_Test1").Should().NotBe(baseline);
+        StripeIdempotency.CheckoutKey("INV7", 1001, "EUR", ReturnUrl, "cus_Test1").Should().NotBe(baseline);
+        StripeIdempotency.CheckoutKey("INV7", 1001, "USD", ReturnUrl + "&x=1", "cus_Test1").Should().NotBe(baseline);
+        StripeIdempotency.CheckoutKey("INV7", 1001, "USD", ReturnUrl, "cus_Test2").Should().NotBe(baseline);
+        StripeIdempotency.CheckoutKey("INV7", 1001, "USD", ReturnUrl, null).Should().NotBe(baseline);
     }
 
     /// <summary>The key starts with the order number and stays inside Stripe's 255 character limit for the longest order number.</summary>
     [Fact]
     public void CheckoutKey_FitsStripesLimitForTheLongestOrderNumber()
     {
-        var key = StripeIdempotency.CheckoutKey(new string('A', 200), 1001, "USD", ReturnUrl);
+        var key = StripeIdempotency.CheckoutKey(new string('A', 200), 1001, "USD", ReturnUrl, "cus_Test1");
 
         key.Should().StartWith("checkout-AAAA");
         key.Length.Should().BeLessThanOrEqualTo(255);

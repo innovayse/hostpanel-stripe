@@ -1,4 +1,5 @@
 using System.Net;
+using Hostpanel.Sdk.Plugins.Http;
 using Innovayse.Hostpanel.Plugins.Stripe.Domain;
 using Innovayse.Hostpanel.Plugins.Stripe.Domain.Enums;
 using Innovayse.Hostpanel.Plugins.Stripe.Infrastructure;
@@ -253,6 +254,35 @@ public sealed class StripeTransportTests
 
         var act = () => pending;
         await act.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    /// <summary>
+    /// A redirect answer reaches the transport as it is and is reported as a refusal, never followed to the address it
+    /// names, so the secret key is never sent anywhere else.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task SendAsync_ARedirectAnswer_IsARefusalAndIsNotFollowed()
+    {
+        _stripe.Enqueue(HttpStatusCode.Found, string.Empty);
+
+        var thrown = await FailureOfAsync(CreateTransport());
+
+        thrown.Kind.Should().Be(StripeFailureKind.HttpStatus);
+        thrown.HttpStatus.Should().Be(302);
+        _stripe.Requests.Should().ContainSingle();
+    }
+
+    /// <summary>
+    /// The SDK's redirect contract holds for the kind of client the transport is given: a client that does not follow
+    /// redirects, which is what a host of 3.7.0 or later hands to a plugin.
+    /// </summary>
+    /// <returns>A task that completes when the check has passed.</returns>
+    [Fact]
+    public async Task Client_ThatDoesNotFollowRedirects_MeetsThePluginHttpContract()
+    {
+        await PluginHttpContract.AssertRedirectIsNotFollowedAsync(
+            () => new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }));
     }
 
     /// <summary>
