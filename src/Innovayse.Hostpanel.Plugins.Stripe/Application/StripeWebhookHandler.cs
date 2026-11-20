@@ -10,7 +10,7 @@ namespace Innovayse.Hostpanel.Plugins.Stripe.Application;
 /// </summary>
 /// <remarks>
 /// <see cref="StripeWebhookEndpoint"/> calls it with the raw body and the <c>Stripe-Signature</c> header of a delivery
-/// the host forwards to the callback route. Payments settle through <see cref="StripePaymentGateway.GetStatusAsync"/>,
+/// the host forwards to the callback route. Payments settle through <see cref="StripePaymentGateway.GetStatusAsync(string, CancellationToken)"/>,
 /// which the host's reconciliation polls; this type only decides whether a delivery can be trusted and what it says.
 /// </remarks>
 internal sealed class StripeWebhookHandler

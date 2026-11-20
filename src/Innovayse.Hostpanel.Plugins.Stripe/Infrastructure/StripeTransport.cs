@@ -68,6 +68,14 @@ internal sealed class StripeTransport
         _pluginHttp = new PluginHttp(clock);
     }
 
+    /// <summary>Tells whether this transport was built for a secret key.</summary>
+    /// <param name="secretKey">The key the caller holds now.</param>
+    /// <returns><see langword="true"/> when the transport sends exactly that key, so it can be reused.</returns>
+    public bool UsesKey(string secretKey)
+    {
+        return string.Equals(_secretKey, secretKey, StringComparison.Ordinal);
+    }
+
     /// <summary>Sends a request and returns the body of a success answer.</summary>
     /// <param name="method">The HTTP method.</param>
     /// <param name="path">The path below the API root, starting with <c>/v1/</c>, query included.</param>

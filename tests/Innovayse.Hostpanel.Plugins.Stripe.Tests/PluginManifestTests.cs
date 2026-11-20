@@ -3,11 +3,13 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Hostpanel.Sdk.Plugins.Endpoints;
 using Hostpanel.Sdk.Plugins.Enums;
+using Hostpanel.Sdk.Plugins.Lifecycle;
 using Hostpanel.Sdk.Plugins.Manifest;
 using Hostpanel.Sdk.Plugins.Payment;
 using Hostpanel.Sdk.Plugins.StoredCredentials;
 using Innovayse.Hostpanel.Plugins.Stripe.Application;
 using Innovayse.Hostpanel.Plugins.Stripe.Domain;
+using Innovayse.Hostpanel.Plugins.Stripe.Domain.Enums;
 using Innovayse.Hostpanel.Plugins.Stripe.Infrastructure.Configuration;
 
 namespace Innovayse.Hostpanel.Plugins.Stripe.Tests;
@@ -44,7 +46,8 @@ public sealed class PluginManifestTests
         manifest.Id.Should().Be(StripePaymentGateway.PluginId);
         manifest.Type.Should().Be(PluginType.Payment);
         manifest.SdkVersion.Should().Be("1.0");
-        manifest.Capabilities.Should().Equal(PluginCapabilities.Endpoints, PluginCapabilities.StoredCredentials);
+        manifest.Capabilities.Should().Equal(
+            PluginCapabilities.Endpoints, PluginCapabilities.PaymentReturn, PluginCapabilities.StoredCredentials);
         manifest.Api.Client.Should().BeEmpty();
         manifest.Api.Admin.Should().BeEmpty();
     }
@@ -106,7 +109,6 @@ public sealed class PluginManifestTests
         settings[StripeConfigKeys.SecretKey].Type.Should().Be(PluginSettingType.Secret);
         settings[StripeConfigKeys.SecretKey].Required.Should().BeTrue();
         settings[StripeConfigKeys.WebhookSecret].Type.Should().Be(PluginSettingType.Secret);
-        settings[StripeConfigKeys.PublishableKey].Type.Should().Be(PluginSettingType.Text);
         settings[StripeConfigKeys.Currency].Type.Should().Be(PluginSettingType.Select);
     }
 
@@ -117,7 +119,16 @@ public sealed class PluginManifestTests
         var declared = Read().GetSettings().Select(setting => setting.Key);
 
         declared.Should().BeEquivalentTo(
-            new[] { StripeConfigKeys.SecretKey, StripeConfigKeys.PublishableKey, StripeConfigKeys.WebhookSecret, StripeConfigKeys.Currency });
+            new[]
+            {
+                StripeConfigKeys.SecretKey,
+                StripeConfigKeys.WebhookSecret,
+                StripeConfigKeys.Currency,
+                StripeConfigKeys.AutomaticTax,
+                StripeConfigKeys.ThreeDSecure,
+                StripeConfigKeys.StatementDescriptorSuffix,
+                StripeConfigKeys.PaymentMethodTypes,
+            });
         Read().GetSettings().Where(setting => setting.Type == PluginSettingType.Secret)
             .Should().OnlyContain(setting => setting.Default == null);
     }
@@ -209,5 +220,53 @@ public sealed class PluginManifestTests
                 }
             }
         }
+    }
+
+    /// <summary>The capability paymentReturn is listed exactly because the entry point implements the return step, and the connection check is offered.</summary>
+    [Fact]
+    public void Manifest_DeclaresThePaymentReturnCapabilityTheCodeImplements()
+    {
+        Read().Capabilities.Should().Contain(PluginCapabilities.PaymentReturn);
+        typeof(IPaymentReturnPlugin).IsAssignableFrom(typeof(StripePaymentGateway)).Should().BeTrue();
+        typeof(IPluginStatus).IsAssignableFrom(typeof(StripePaymentGateway)).Should().BeTrue();
+    }
+
+    /// <summary>The Checkout settings are optional and have defaults that keep Stripe's own behaviour, so an installed plugin works unchanged after the update.</summary>
+    [Fact]
+    public void Manifest_DeclaresTheCheckoutSettingsWithSafeDefaults()
+    {
+        var settings = Read().GetSettings().ToDictionary(setting => setting.Key);
+
+        settings[StripeConfigKeys.AutomaticTax].Type.Should().Be(PluginSettingType.Boolean);
+        settings[StripeConfigKeys.AutomaticTax].Default.Should().Be("false");
+        settings[StripeConfigKeys.ThreeDSecure].Type.Should().Be(PluginSettingType.Select);
+        settings[StripeConfigKeys.ThreeDSecure].Default.Should().Be("automatic");
+        settings[StripeConfigKeys.StatementDescriptorSuffix].Type.Should().Be(PluginSettingType.Text);
+        settings[StripeConfigKeys.PaymentMethodTypes].Type.Should().Be(PluginSettingType.Select);
+        settings.Values.Where(setting => setting.Key != StripeConfigKeys.SecretKey).Should().OnlyContain(setting => !setting.Required);
+    }
+
+    /// <summary>Every payment method choice the manifest offers is read by the code: the dashboard choice turns nothing on and each other choice names the types it lists.</summary>
+    [Fact]
+    public void Manifest_PaymentMethodChoicesAreReadByTheCode()
+    {
+        var setting = Read().GetSettings().Single(candidate => candidate.Key == StripeConfigKeys.PaymentMethodTypes);
+
+        foreach (var option in setting.Options)
+        {
+            var options = StripeCheckoutOptions.FromSettings(null, null, null, option.Value);
+            string[] expected = option.Value == setting.Default ? [] : option.Value.Split(',');
+            options.PaymentMethodTypes.Should().Equal(expected, $"the choice {option.Value} must reach Stripe as written");
+        }
+    }
+
+    /// <summary>The choices of authentication offered by the manifest is exactly the one the code recognises.</summary>
+    [Fact]
+    public void Manifest_ThreeDSecureChoicesAreReadByTheCode()
+    {
+        var setting = Read().GetSettings().Single(candidate => candidate.Key == StripeConfigKeys.ThreeDSecure);
+
+        setting.Options.Select(option => StripeCheckoutOptions.FromSettings(null, option.Value, null, null).ThreeDSecure)
+            .Should().Equal(Enum.GetValues<StripeThreeDSecure>());
     }
 }

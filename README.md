@@ -20,6 +20,8 @@ Published by Innovayse. Card payments through [Stripe Checkout](https://docs.str
 | Cancel | `CancelPaymentAsync` expires an open Checkout Session so the payer can no longer pay through it. An already expired session answers `AlreadyCancelled`; a completed or paid one, or one Stripe does not know, answers `NotCancellable` (a refund is the way back). |
 | Stored credentials | `IStoredCredentialPlugin`: customers, cards saved on Stripe's page, listing, default and removal, and off session charges with typed outcomes and an idempotent lookup. See Stored credentials below. |
 | Webhooks | The plugin receives Stripe's webhook through the host's callback route, verifies the `Stripe-Signature` header (HMAC-SHA256, constant-time compare, five minute tolerance) over the raw body, drops a redelivery and answers `200` or `400` as plain text. See Webhooks below. |
+| Return | `CompleteAsync` (`IPaymentReturnPlugin`, the `paymentReturn` capability) reads the session when the payer comes back, so a payment settles on return without waiting for the next poll. A Checkout Session needs nothing from the browser, so the return parameters are never read. |
+| Connection check | `IPluginStatus` reads the account behind the key (`GET /v1/account`) for the admin's Test connection: healthy when the account takes payments and a webhook secret is saved, degraded when either is missing, unavailable when Stripe refuses the key or cannot be reached. |
 
 ## Install
 
@@ -39,9 +41,12 @@ Published by Innovayse. Card payments through [Stripe Checkout](https://docs.str
 | Key | Type | Required | Meaning |
 |---|---|---|---|
 | `secret_key` | secret | yes | Secret (`sk_`) or restricted (`rk_`) API key. A publishable key is refused. |
-| `publishable_key` | text | no | The `pk_` key. Checkout does not use it. |
 | `webhook_secret` | secret | no | The `whsec_` signing secret of the webhook endpoint. |
 | `currency` | select | no | ISO 4217 alpha code invoices are charged in. Defaults to USD. One currency per plugin instance. |
+| `automatic_tax` | boolean | no | Off by default. When on, Stripe Tax works out the tax of each payment and Stripe creates an invoice, so the payer gets a tax-correct receipt. The line is priced tax inclusive, so the amount charged stays the host's invoice total. Needs Stripe Tax set up in the Stripe dashboard.
+| `three_d_secure` | select | no | `automatic` (Stripe's own default) or `any`, which asks for authentication on every card that supports it (`payment_method_options[card][request_three_d_secure]`).
+| `statement_descriptor_suffix` | text | no | Up to 22 characters added to the card statement text. The characters Stripe refuses are removed, and a value without a letter is not sent.
+| `payment_method_types` | select | no | `dashboard` (default) lets Stripe choose from the dashboard settings. The other choices name the types Checkout offers: card, SEPA Direct Debit (needs EUR) and BACS Direct Debit (needs GBP). These apply to one-off payments; saved methods stay cards only.
 
 ### Limits
 
@@ -55,12 +60,13 @@ The plugin declares one callback route in `plugin.json` (`api.callbacks`, with t
 https://<your panel>/api/plugins/stripe/callback/webhook
 ```
 
-(`/api/plugins/{id}/callback/<path>`, with the plugin id `stripe` and the path `/webhook`.) Subscribe it to `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `checkout.session.expired` and `charge.refunded`, then paste its `whsec_` signing secret into the `webhook_secret` setting.
+(`/api/plugins/{id}/callback/<path>`, with the plugin id `stripe` and the path `/webhook`.) Subscribe it to `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `checkout.session.expired`, `charge.refunded`, `charge.dispute.created`, `charge.dispute.closed`, `refund.failed`, `refund.updated`, `payment_intent.payment_failed`, `setup_intent.succeeded` and `setup_intent.setup_failed`, then paste its `whsec_` signing secret into the `webhook_secret` setting.
 
 What the plugin does with a delivery:
 
 - It verifies `Stripe-Signature` over the exact raw body with the saved secret. A missing, wrong or stale (older than five minutes) signature is answered `400` text/plain and nothing is read from the body. With no `webhook_secret` saved every delivery is answered `400`.
-- A verified event is recorded once in the plugin store under its event id. A redelivery of the same event is answered `200` and changes nothing.
+- A verified event is recorded once in the plugin store under its event id, with a time to live of seven days (the store's own maximum is 30), through one atomic write, so old markers expire instead of filling the store's 1000 key quota. A redelivery of the same event is answered `200` and changes nothing. When the host's store cannot expire keys, or its quota is full, the event is still answered `200` and logged but not recorded, with a warning.
+- Disputes, failed refunds, failed payments and failed saves of a method are logged as warnings with the event id and the payment intent, since the SDK gives the plugin no way to hand them to the host.
 - An event type the plugin does not act on is answered `200`, so Stripe does not keep retrying it.
 - The SDK gives a callback no way to settle a payment, so the webhook never decides a payment's state. Payments settle through `GetStatusAsync`, which the host's reconciliation polls and which always reads Stripe's own state.
 
@@ -91,11 +97,11 @@ The host may hand the plugin a customer id and a payment method id that came fro
 - `ListMethodsAsync` lists up to 100 cards of a customer.
 - Stripe's search lags behind writes: under a minute normally, and up to an hour in an outage, as Stripe documents. A customer created a moment ago may not be found by the customer search yet; the create call's `Idempotency-Key` is the protection against a duplicate customer within a day. The search for an old charge is used only for intents older than the customer's newest 100, and the plugin assumes that one customer is not charged 100 times within that time, so an intent the search cannot show yet is among the newest 100 that the list returned.
 - Stripe documents that search is not available to businesses in India, so there the customer search of `EnsureCustomerAsync` and the search for an old charge cannot be used.
-- The plugin does not use `PaymentInstruction.SavePaymentMethod`: a card is saved through the setup page above, not during a payment.
+- A payment that asks to save the method (`PaymentInstruction.SavePaymentMethod`) and carries the Stripe customer the host got from `EnsureCustomerAsync` keeps its card on that customer for off session use. The setup page above saves a card without a payment.
 
 ## Not covered
 
-Stripe's card element embedded in host pages (the plugin has no front end part, so the save mode is always a redirect), and saving a card during a Checkout payment.
+Stripe's card element embedded in host pages (the plugin has no front end part, so the save mode is always a redirect). Waiting for an SDK change: reacting to disputes and refund events in the host, a checkout expiry that follows the invoice due date (the instruction carries no due date), a per session currency, and `TransactionId` on a refund instruction. Not done because they need a live account or an owner decision: SEPA and BACS Direct Debit as saved methods (the saved method model is cards only), and the Billing Portal for client self service of payment methods (the host has no screen to open it from).
 
 ## Develop
 

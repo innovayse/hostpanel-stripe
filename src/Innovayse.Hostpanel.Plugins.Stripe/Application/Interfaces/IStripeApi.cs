@@ -37,4 +37,10 @@ internal interface IStripeApi
     /// <returns>The refund id (<c>re_...</c>).</returns>
     /// <exception cref="StripeApiException">Stripe answered with an error status.</exception>
     Task<string> CreateRefundAsync(StripeRefundInstruction instruction, CancellationToken ct);
+
+    /// <summary>Reads the account the secret key belongs to, which proves the key works and tells whether the account takes payments.</summary>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>The account.</returns>
+    /// <exception cref="StripeApiException">Stripe refused the key, or the call failed.</exception>
+    Task<StripeAccount> GetAccountAsync(CancellationToken ct);
 }

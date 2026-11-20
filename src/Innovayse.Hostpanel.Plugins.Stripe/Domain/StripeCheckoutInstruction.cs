@@ -10,6 +10,11 @@ namespace Innovayse.Hostpanel.Plugins.Stripe.Domain;
 /// <param name="CustomerId">
 /// The Stripe customer the card is saved on for later off session charges, or null for a plain one-off payment.
 /// </param>
+/// <param name="PayerEmail">
+/// The payer's e-mail address: it prefills the Checkout page when there is no customer and is where Stripe sends the
+/// receipt; null when the host sent none.
+/// </param>
+/// <param name="Options">The administrator's choices for every session.</param>
 /// <param name="IdempotencyKey">Makes a retried call open no second session.</param>
 internal sealed record StripeCheckoutInstruction(
     string OrderNumber,
@@ -19,4 +24,6 @@ internal sealed record StripeCheckoutInstruction(
     long Amount,
     string Locale,
     string? CustomerId,
+    string? PayerEmail,
+    StripeCheckoutOptions Options,
     string IdempotencyKey);

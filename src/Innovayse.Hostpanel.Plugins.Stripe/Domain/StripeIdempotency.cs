@@ -44,15 +44,21 @@ internal static class StripeIdempotency
     /// <param name="currency">The upper-case alpha currency code.</param>
     /// <param name="returnUrl">The return address sent to Stripe.</param>
     /// <param name="customerId">The customer the card is saved on, or null for a payment that saves none.</param>
+    /// <param name="extra">
+    /// Any other value that changes what is sent to Stripe (the payer's e-mail address, the options), so a changed one
+    /// is a new key: Stripe refuses a key reused with other parameters. Null or empty adds nothing.
+    /// </param>
     /// <returns>The key, at most 226 characters (Stripe allows 255).</returns>
-    public static string CheckoutKey(string orderNumber, long amountMinor, string currency, string returnUrl, string? customerId)
+    public static string CheckoutKey(
+        string orderNumber, long amountMinor, string currency, string returnUrl, string? customerId, string? extra = null)
     {
         var text = string.Join(
             FieldSeparator,
             amountMinor.ToString(CultureInfo.InvariantCulture),
             currency,
             returnUrl,
-            customerId ?? string.Empty);
+            customerId ?? string.Empty,
+            extra ?? string.Empty);
         var digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
         return $"{CheckoutPrefix}{orderNumber}-{digest[..DigestLength]}";
     }

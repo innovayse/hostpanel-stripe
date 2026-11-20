@@ -6,6 +6,31 @@ All notable changes to this plugin are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-11-20
+
+### Added
+
+- Settings for the Checkout Session: `automatic_tax` (Stripe Tax and a Stripe invoice, with the line priced tax inclusive so the amount charged stays the invoice total), `three_d_secure`, `statement_descriptor_suffix` and `payment_method_types` (card, SEPA Direct Debit and BACS Direct Debit for one-off payments). Every setting is optional and blank keeps the behaviour of 1.1.1.
+- The payer's e-mail address (`PaymentInstruction.PayerEmail`) prefills the Checkout page when there is no customer and is set as the receipt address of the payment. The payment intent carries the invoice text as its description, so the Stripe dashboard can be matched to the invoice.
+- The webhook reads `charge.dispute.created`, `charge.dispute.closed`, `refund.failed`, `refund.updated`, `payment_intent.payment_failed`, `setup_intent.succeeded` and `setup_intent.setup_failed`. They are recorded once and acknowledged, and disputes, failed refunds and failed payments are logged as warnings with their ids.
+- `IPluginStatus`: the admin's Test connection reads the account behind the secret key and reports healthy, degraded or unavailable with a fixed sentence.
+- `IPaymentReturnPlugin` and the `paymentReturn` capability: the session is read when the payer comes back, so a payment settles on return.
+
+### Changed
+
+- Webhook event markers are written once and atomically with a time to live of seven days, so they expire instead of filling the plugin store's 1000 key quota. A full store, or a host store that cannot expire keys, no longer fails the endpoint: Stripe still gets its `200` and the event is logged.
+- The signature header is read with a direct lookup in the call's header map.
+- `StripePaymentGateway` hands the payment use cases to `StripeCheckoutService` and keeps one transport for as long as the saved secret key does not change, instead of building a client and a transport on every call.
+- The idempotency key of a Checkout Session also covers the payer's e-mail address and the new settings, so changing one never reuses a key with other parameters.
+
+### Removed
+
+- The `publishable_key` setting. Checkout never read it. Saved values of installed plugins are left alone and ignored.
+
+### Fixed
+
+- The README no longer says the plugin does not use `PaymentInstruction.SavePaymentMethod`.
+
 ## [1.1.1] - 2026-11-12
 
 ### Changed

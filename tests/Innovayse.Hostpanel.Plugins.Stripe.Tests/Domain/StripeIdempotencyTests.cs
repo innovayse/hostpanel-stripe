@@ -116,4 +116,16 @@ public sealed class StripeIdempotencyTests
         charge.Should().Throw<ArgumentException>();
         authenticate.Should().Throw<ArgumentException>();
     }
+
+    /// <summary>The extra value is part of the key: a changed one is a new key, and none is the same as an empty one.</summary>
+    [Fact]
+    public void CheckoutKey_ChangesWithTheExtraValue()
+    {
+        var plain = StripeIdempotency.CheckoutKey("INV7", 1001, "USD", ReturnUrl, null);
+
+        StripeIdempotency.CheckoutKey("INV7", 1001, "USD", ReturnUrl, null, "payer@example.com").Should().NotBe(plain);
+        StripeIdempotency.CheckoutKey("INV7", 1001, "USD", ReturnUrl, null, "a@example.com")
+            .Should().NotBe(StripeIdempotency.CheckoutKey("INV7", 1001, "USD", ReturnUrl, null, "b@example.com"));
+        StripeIdempotency.CheckoutKey("INV7", 1001, "USD", ReturnUrl, null, string.Empty).Should().Be(plain);
+    }
 }
