@@ -1,6 +1,7 @@
 using System.Text;
 using Hostpanel.Sdk.Plugins.Endpoints;
 using Hostpanel.Sdk.Plugins.Enums;
+using Hostpanel.Sdk.Plugins.Store;
 using Innovayse.Hostpanel.Plugins.Stripe.Tests.Domain;
 using Innovayse.Hostpanel.Plugins.Stripe.Tests.Fixtures;
 
@@ -31,8 +32,9 @@ public sealed class StripeWebhookEndpointTests
     /// <param name="signature">The <c>Stripe-Signature</c> header value, or null to send none.</param>
     /// <param name="area">The area the call is made through.</param>
     /// <param name="route">The declared route that matched.</param>
+    /// <param name="store">The store the host hands the call; the fake store of the test when null.</param>
     /// <returns>The call.</returns>
-    private PluginCall CallWith(string body, string? signature, PluginArea area = PluginArea.Callback, string route = "/webhook")
+    private PluginCall CallWith(string body, string? signature, PluginArea area = PluginArea.Callback, string route = "/webhook", IPluginStore? store = null)
     {
         var headers = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase)
         {
@@ -52,7 +54,7 @@ public sealed class StripeWebhookEndpointTests
             Language = "en",
             Caller = new PluginCaller { UserRef = "callback" },
             Host = new FakePluginHost(),
-            Store = _store,
+            Store = store ?? _store,
             Headers = headers,
             Body = Encoding.UTF8.GetBytes(body),
             ContentType = "application/json",
@@ -241,5 +243,100 @@ public sealed class StripeWebhookEndpointTests
             !message.Contains(StripeGatewayHarness.WebhookSecret)
             && !message.Contains("client_reference_id")
             && !message.Contains(valid));
+    }
+
+    /// <summary>An event is recorded with an expiry inside the store's limit, so old markers never fill the quota.</summary>
+    [Fact]
+    public async Task Handle_RecordsTheEventWithATimeToLiveAsync()
+    {
+        await DeliverAsync(CallWith(PaidEvent, Sign(PaidEvent, Now)));
+
+        _store.LastTimeToLive.Should().BePositive().And.BeLessThanOrEqualTo(PluginStoreLimits.MaxTimeToLive);
+        _store.Values.Should().ContainKey("stripe:event:evt_1");
+    }
+
+    /// <summary>A store that is full answers Stripe 200 anyway and the event is still logged, so Stripe stops retrying.</summary>
+    [Fact]
+    public async Task Handle_AcknowledgesAnEventWhenTheStoreQuotaIsFullAsync()
+    {
+        _store.QuotaFull = true;
+
+        var reply = await DeliverAsync(CallWith(PaidEvent, Sign(PaidEvent, Now)));
+
+        reply.Status.Should().Be(200);
+        TextOf(reply).Should().Be("OK");
+        _store.Writes.Should().Be(0);
+        _harness.Log.Messages.Should().Contain(message => message.Contains("store is full") && message.Contains("evt_1"));
+        _harness.Log.Messages.Should().Contain(message => message.Contains("verified"));
+    }
+
+    /// <summary>A host store that cannot expire keys gets no never-expiring record: the event is acknowledged and not recorded.</summary>
+    [Fact]
+    public async Task Handle_AcknowledgesAnEventWithoutRecordingItWhenTheStoreCannotExpireKeysAsync()
+    {
+        var plain = new PlainPluginStore();
+
+        var reply = await DeliverAsync(CallWith(PaidEvent, Sign(PaidEvent, Now), store: plain));
+
+        reply.Status.Should().Be(200);
+        plain.Writes.Should().Be(0);
+        _harness.Log.Messages.Should().Contain(message => message.Contains("cannot expire keys"));
+    }
+
+    /// <summary>The signature header is found by its name whatever case the sender used, with a plain lookup.</summary>
+    [Theory]
+    [InlineData("Stripe-Signature")]
+    [InlineData("stripe-signature")]
+    [InlineData("STRIPE-SIGNATURE")]
+    public async Task Handle_FindsTheSignatureHeaderInAnyCaseAsync(string name)
+    {
+        var call = CallWith(PaidEvent, null);
+        var headers = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase)
+        {
+            [name] = [Sign(PaidEvent, Now)],
+        };
+        var signed = new PluginCall
+        {
+            Area = call.Area,
+            Method = call.Method,
+            Route = call.Route,
+            Language = call.Language,
+            Caller = call.Caller,
+            Host = call.Host,
+            Store = call.Store,
+            Headers = headers,
+            Body = call.Body,
+            ContentType = call.ContentType,
+        };
+
+        var reply = await DeliverAsync(signed);
+
+        reply.Status.Should().Be(200);
+    }
+
+    /// <summary>
+    /// The events the host cannot receive are recorded once and acknowledged, and the ones an operator must look at
+    /// are logged as warnings with the ids that find them in the Stripe dashboard.
+    /// </summary>
+    /// <param name="type">The Stripe event type.</param>
+    /// <param name="payload">The <c>data.object</c> of the event.</param>
+    /// <param name="recorded">The value expected in the store.</param>
+    [Theory]
+    [InlineData("charge.dispute.created", """{"id":"dp_1","payment_intent":"pi_1","amount":1001,"currency":"usd"}""", "DisputeCreated;")]
+    [InlineData("charge.dispute.closed", """{"id":"dp_1","payment_intent":"pi_1","amount":1001,"currency":"usd"}""", "DisputeClosed;")]
+    [InlineData("refund.failed", """{"id":"re_1","payment_intent":"pi_1","amount":500,"currency":"usd"}""", "RefundFailed;")]
+    [InlineData("refund.updated", """{"id":"re_1","payment_intent":"pi_1","amount":500,"currency":"usd"}""", "RefundUpdated;")]
+    [InlineData("payment_intent.payment_failed", """{"id":"pi_1","amount":1001,"currency":"usd"}""", "PaymentFailed;")]
+    [InlineData("setup_intent.succeeded", """{"id":"seti_1"}""", "SetupSucceeded;")]
+    [InlineData("setup_intent.setup_failed", """{"id":"seti_1"}""", "SetupFailed;")]
+    public async Task Handle_RecordsAndAcknowledgesTheDisputeRefundAndSetupEventsAsync(string type, string payload, string recorded)
+    {
+        var body = "{\"id\":\"evt_7\",\"type\":\"" + type + "\",\"data\":{\"object\":" + payload + "}}";
+
+        var reply = await DeliverAsync(CallWith(body, Sign(body, Now)));
+
+        reply.Status.Should().Be(200);
+        _store.Values["stripe:event:evt_7"].Should().Be(recorded);
+        _harness.Log.Messages.Should().Contain(message => message.Contains("evt_7") && message.Contains("verified"));
     }
 }

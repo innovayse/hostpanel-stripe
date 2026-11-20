@@ -1,7 +1,9 @@
 using System.Text;
 using Hostpanel.Sdk.Plugins.Endpoints;
 using Hostpanel.Sdk.Plugins.Enums;
+using Hostpanel.Sdk.Plugins.Store;
 using Innovayse.Hostpanel.Plugins.Stripe.Application.Interfaces;
+using Innovayse.Hostpanel.Plugins.Stripe.Domain;
 using Innovayse.Hostpanel.Plugins.Stripe.Domain.Enums;
 using Microsoft.Extensions.Logging;
 
@@ -15,9 +17,10 @@ namespace Innovayse.Hostpanel.Plugins.Stripe.Application;
 /// </summary>
 /// <remarks>
 /// The SDK offers a callback no way to settle a payment: it carries no client and no payment hook. A payment settles
-/// through <see cref="StripePaymentGateway.GetStatusAsync"/>, which the host's reconciliation polls and which always
-/// reads Stripe's own state. The verified event is therefore logged and recorded once in the plugin store, which makes
-/// a redelivery a visible no-op; it never decides a payment's state by itself.
+/// through <see cref="StripePaymentGateway.GetStatusAsync(string, CancellationToken)"/>, which the host's reconciliation polls and which always
+/// reads Stripe's own state. The verified event is therefore logged and recorded once in the plugin store, for a limited
+/// time, which makes a redelivery a visible no-op; it never decides a payment's state by itself. Disputes, failed
+/// refunds and failed payments are logged as warnings, since the host has no way to receive them.
 /// </remarks>
 internal sealed class StripeWebhookEndpoint
 {
@@ -41,6 +44,9 @@ internal sealed class StripeWebhookEndpoint
 
     /// <summary>The prefix of the store key under which a seen event is recorded.</summary>
     private const string EventKeyPrefix = "stripe:event:";
+
+    /// <summary>How long a seen event is remembered: past Stripe's three day retry window, and inside the store's limit.</summary>
+    private static readonly TimeSpan EventRetention = TimeSpan.FromDays(7);
 
     /// <summary>The webhook signing secret, or null when none is saved.</summary>
     private readonly string? _secret;
@@ -102,37 +108,74 @@ internal sealed class StripeWebhookEndpoint
             return Text(200, Acknowledged);
         }
 
-        var key = EventKeyPrefix + outcome.EventId;
-        if (await call.Store.GetAsync(key, ct) is not null)
+        if (!await IsFirstDeliveryAsync(call.Store, outcome, ct))
         {
             _logger.LogInformation("Stripe event {EventId} was delivered again and is ignored", outcome.EventId);
             return Text(200, Acknowledged);
         }
 
-        // Written only after the signature held, so an unsigned request can never fill the plugin's store quota.
-        // The store has no compare and set, so two simultaneous deliveries may both pass the read; nothing here
-        // changes a payment, so the worst case is one extra log line.
-        await call.Store.SetAsync(key, $"{outcome.Kind};{outcome.SessionId}", ct);
-        _logger.LogInformation(
-            "Stripe event {EventId} verified: {Kind} for session {SessionId}", outcome.EventId, outcome.Kind, outcome.SessionId);
+        var level = RequiresAttention(outcome.Kind) ? LogLevel.Warning : LogLevel.Information;
+        _logger.Log(
+            level,
+            "Stripe event {EventId} verified: {Kind} for session {SessionId} and payment intent {PaymentIntentId}",
+            outcome.EventId,
+            outcome.Kind,
+            outcome.SessionId,
+            outcome.PaymentIntentId);
         return Text(200, Acknowledged);
     }
 
-    /// <summary>Finds a request header without regard to the case of its name.</summary>
+    /// <summary>
+    /// Records an event in the plugin store and tells whether this is the first time it was seen. The write is one atomic
+    /// step with a time to live, so two simultaneous deliveries cannot both pass and an old marker expires instead of
+    /// filling the store's key quota. When the host's store cannot do that, or its quota is full, the event is treated as
+    /// new: nothing here changes a payment, so the worst case is one extra log line.
+    /// </summary>
+    /// <param name="store">The plugin store of the call.</param>
+    /// <param name="outcome">The verified event; it carries an event id.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns><see langword="false"/> only when the store holds the event already.</returns>
+    private async Task<bool> IsFirstDeliveryAsync(IPluginStore store, StripeWebhookOutcome outcome, CancellationToken ct)
+    {
+        if (store is not IPluginStoreAdvanced advanced)
+        {
+            _logger.LogWarning("The host's plugin store cannot expire keys, so Stripe events are not recorded and a redelivery is not detected");
+            return true;
+        }
+
+        // Written only after the signature held, so an unsigned request can never fill the plugin's store quota.
+        try
+        {
+            return await advanced.SetIfAbsentAsync(
+                EventKeyPrefix + outcome.EventId, $"{outcome.Kind};{outcome.SessionId}", EventRetention, ct);
+        }
+        catch (PluginStoreQuotaException)
+        {
+            // Stripe must still get its 200, or it keeps retrying an event the plugin cannot record.
+            _logger.LogWarning("The plugin store is full, so Stripe event {EventId} is not recorded", outcome.EventId);
+            return true;
+        }
+    }
+
+    /// <summary>Tells whether an event is one an operator should look at, so it is logged as a warning.</summary>
+    /// <param name="kind">What the event means.</param>
+    /// <returns><see langword="true"/> for a dispute, a failed refund, a failed payment and a failed save of a method.</returns>
+    private static bool RequiresAttention(StripeEventKind kind)
+    {
+        return kind is StripeEventKind.DisputeCreated
+            or StripeEventKind.DisputeClosed
+            or StripeEventKind.RefundFailed
+            or StripeEventKind.PaymentFailed
+            or StripeEventKind.SetupFailed;
+    }
+
+    /// <summary>Finds a request header by its name; the host's header map ignores the case of a name.</summary>
     /// <param name="call">The forwarded call.</param>
     /// <param name="name">The header name.</param>
     /// <returns>The first value of the header, or null when it was not sent.</returns>
     private static string? FindHeader(PluginCall call, string name)
     {
-        foreach (var (header, values) in call.Headers)
-        {
-            if (string.Equals(header, name, StringComparison.OrdinalIgnoreCase))
-            {
-                return values.FirstOrDefault();
-            }
-        }
-
-        return null;
+        return call.Headers.TryGetValue(name, out var values) ? values.FirstOrDefault() : null;
     }
 
     /// <summary>Builds a plain text answer.</summary>

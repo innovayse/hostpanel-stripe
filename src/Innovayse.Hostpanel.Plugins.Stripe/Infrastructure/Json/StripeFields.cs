@@ -107,4 +107,10 @@ internal static class StripeFields
 
     /// <summary>The metadata member that holds the host's invoice reference.</summary>
     public const string InvoiceReferenceMeta = "invoiceReference";
+
+    /// <summary>The account member that tells whether it may take payments.</summary>
+    public const string ChargesEnabled = "charges_enabled";
+
+    /// <summary>The amount of a dispute, a refund or a PaymentIntent, in Stripe's units.</summary>
+    public const string Amount = "amount";
 }

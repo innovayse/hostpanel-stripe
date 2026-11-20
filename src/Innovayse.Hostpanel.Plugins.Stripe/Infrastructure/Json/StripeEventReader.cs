@@ -36,6 +36,13 @@ internal sealed class StripeEventReader : IStripeEventReader
             StripeEventTypes.SessionAsyncPaymentFailed => ReadSession(verdict, eventId, data, StripeEventKind.SessionPaymentFailed),
             StripeEventTypes.SessionExpired => ReadSession(verdict, eventId, data, StripeEventKind.SessionExpired),
             StripeEventTypes.ChargeRefunded => ReadRefund(verdict, eventId, data),
+            StripeEventTypes.DisputeCreated => ReadPaymentObject(verdict, eventId, data, StripeEventKind.DisputeCreated, StripeJson.String(data, StripeFields.PaymentIntent)),
+            StripeEventTypes.DisputeClosed => ReadPaymentObject(verdict, eventId, data, StripeEventKind.DisputeClosed, StripeJson.String(data, StripeFields.PaymentIntent)),
+            StripeEventTypes.RefundFailed => ReadPaymentObject(verdict, eventId, data, StripeEventKind.RefundFailed, StripeJson.String(data, StripeFields.PaymentIntent)),
+            StripeEventTypes.RefundUpdated => ReadPaymentObject(verdict, eventId, data, StripeEventKind.RefundUpdated, StripeJson.String(data, StripeFields.PaymentIntent)),
+            StripeEventTypes.PaymentIntentFailed => ReadPaymentObject(verdict, eventId, data, StripeEventKind.PaymentFailed, StripeJson.String(data, StripeFields.Id)),
+            StripeEventTypes.SetupIntentSucceeded => new StripeWebhookOutcome(verdict, StripeEventKind.SetupSucceeded, eventId, null, null, null, null, null),
+            StripeEventTypes.SetupIntentFailed => new StripeWebhookOutcome(verdict, StripeEventKind.SetupFailed, eventId, null, null, null, null, null),
             _ => new StripeWebhookOutcome(verdict, StripeEventKind.Ignored, eventId, null, null, null, null, null),
         };
     }
@@ -79,6 +86,32 @@ internal sealed class StripeEventReader : IStripeEventReader
             StripeJson.String(charge, StripeFields.PaymentIntent),
             null,
             refunded is { } value && currency is not null ? StripeAmount.ToMinorUnits(value, currency) : null,
+            StripeCurrency.TryGetNumeric(currency, out var numeric) ? numeric : null);
+    }
+
+    /// <summary>
+    /// Reads an event whose object is a dispute, a refund or a PaymentIntent: all three carry an amount and a currency,
+    /// and name the payment intent they concern.
+    /// </summary>
+    /// <param name="verdict">The verified verdict.</param>
+    /// <param name="eventId">Stripe's event id.</param>
+    /// <param name="payment">The event's <c>data.object</c>.</param>
+    /// <param name="kind">What the event means.</param>
+    /// <param name="paymentIntentId">The payment intent the object concerns, as the caller read it from the right member.</param>
+    /// <returns>The outcome.</returns>
+    private static StripeWebhookOutcome ReadPaymentObject(
+        StripeSignatureVerdict verdict, string? eventId, JsonElement payment, StripeEventKind kind, string? paymentIntentId)
+    {
+        var currency = StripeJson.String(payment, StripeFields.Currency);
+        var amount = StripeJson.Long(payment, StripeFields.Amount);
+        return new StripeWebhookOutcome(
+            verdict,
+            kind,
+            eventId,
+            null,
+            paymentIntentId,
+            null,
+            amount is { } value && currency is not null ? StripeAmount.ToMinorUnits(value, currency) : null,
             StripeCurrency.TryGetNumeric(currency, out var numeric) ? numeric : null);
     }
 }

@@ -1,11 +1,11 @@
 using Hostpanel.Sdk.Base;
 using Hostpanel.Sdk.Plugins.Endpoints;
 using Hostpanel.Sdk.Plugins.Enums;
+using Hostpanel.Sdk.Plugins.Lifecycle;
 using Hostpanel.Sdk.Plugins.Payment;
 using Hostpanel.Sdk.Plugins.StoredCredentials;
 using Innovayse.Hostpanel.Plugins.Stripe.Application.Interfaces;
 using Innovayse.Hostpanel.Plugins.Stripe.Domain;
-using Innovayse.Hostpanel.Plugins.Stripe.Domain.Enums;
 using Innovayse.Hostpanel.Plugins.Stripe.Infrastructure;
 using Innovayse.Hostpanel.Plugins.Stripe.Infrastructure.Configuration;
 using Innovayse.Hostpanel.Plugins.Stripe.Infrastructure.Json;
@@ -17,43 +17,24 @@ namespace Innovayse.Hostpanel.Plugins.Stripe.Application;
 /// <summary>
 /// Stripe payment gateway plugin. A payment is a Stripe Checkout Session: the payer is redirected to Stripe's
 /// hosted page, comes back to the host's return address, and the host reads the result with
-/// <see cref="GetStatusAsync"/>. This is the entry point named in <c>plugin.json</c>: it holds the payment use cases
-/// (create, status, refund, cancel) against <see cref="IStripeApi"/> and is the one place that composes the
-/// Infrastructure client, since the host builds the plugin from its configuration. It also keeps cards at Stripe and
-/// charges them without the payer present (<see cref="IStoredCredentialPlugin"/>), through
-/// <see cref="IStripeStoredApi"/> and the two services that hold those use cases. It also answers the Stripe webhook
-/// the host forwards to the callback route declared in <c>plugin.json</c> (<see cref="IPluginEndpoints"/>).
-/// Configured from the admin Integrations page via <c>integration:stripe:*</c> settings.
+/// <see cref="GetStatusAsync(string, CancellationToken)"/> (after <see cref="CompleteAsync"/>, which reads the same
+/// state). This is the entry point named in <c>plugin.json</c>: it reads the settings, is the one place that composes the
+/// Infrastructure client, since the host builds the plugin from its configuration, and hands each call to the use case
+/// that holds its rules: <see cref="StripeCheckoutService"/> (create, status, refund, cancel),
+/// <see cref="StripeSavedMethodService"/> and <see cref="StripeStoredChargeService"/> (cards kept at Stripe and charged
+/// without the payer present, <see cref="IStoredCredentialPlugin"/>), <see cref="StripeConnectionCheck"/> (the admin's
+/// Test connection) and <see cref="StripeWebhookEndpoint"/> (the webhook the host forwards to the callback route declared
+/// in <c>plugin.json</c>, <see cref="IPluginEndpoints"/>). Configured from the admin Integrations page via
+/// <c>integration:stripe:*</c> settings.
 /// </summary>
 public sealed class StripePaymentGateway
-    : PaymentGatewayBase, IPaymentCancelPlugin, IStoredCredentialPlugin, IPluginEndpoints
+    : PaymentGatewayBase, IPaymentCancelPlugin, IPaymentReturnPlugin, IStoredCredentialPlugin, IPluginEndpoints, IPluginStatus
 {
     /// <summary>The plugin id as declared in plugin.json.</summary>
     public const string PluginId = "stripe";
 
-    /// <summary>The longest product name Stripe accepts on a line item.</summary>
-    private const int MaxProductNameLength = 250;
-
-    /// <summary>The longest <c>client_reference_id</c> Stripe accepts.</summary>
-    private const int MaxReferenceLength = 200;
-
-    /// <summary>The page locale that lets Stripe detect the payer's language.</summary>
-    private const string AutoLocale = "auto";
-
-    /// <summary>The reason logged when the session Stripe returned is not the session the host asked about.</summary>
-    private const string SessionIdDiffers = "the session id differs from the requested one";
-
-    /// <summary>The raw status reported for a session Stripe does not know.</summary>
-    private const string MissingRawStatus = "missing";
-
     /// <summary>The prefixes of a secret or restricted API key; a publishable key (<c>pk_</c>) is refused because it cannot create a session.</summary>
     private static readonly string[] SecretKeyPrefixes = ["sk_", "rk_"];
-
-    /// <summary>The page languages Stripe's hosted page supports among those the host may ask for; any other is left to Stripe's own detection.</summary>
-    private static readonly HashSet<string> SupportedLocales = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "en", "ru", "de", "fr", "es", "it", "pt", "nl", "pl", "cs", "sv", "da", "nb", "fi", "ja", "ko", "zh", "tr", "uk", "ro", "bg", "hu", "el",
-    };
 
     /// <summary>Structured logger.</summary>
     private readonly ILogger<StripePaymentGateway> _logger;
@@ -63,6 +44,13 @@ public sealed class StripePaymentGateway
 
     /// <summary>The clock a webhook signature timestamp is checked against.</summary>
     private readonly TimeProvider _clock;
+
+    /// <summary>
+    /// The transport built for the secret key last used, kept so a call reuses it instead of building a new one. It is
+    /// replaced when the saved key changes. Reads and writes of a reference are atomic, so no lock is needed: two calls
+    /// that build one at the same moment only waste a small object.
+    /// </summary>
+    private volatile StripeTransport? _transport;
 
     /// <summary>Initializes the gateway; called by the plugin activator via ActivatorUtilities.</summary>
     /// <param name="configuration">Composed configuration carrying the integration settings.</param>
@@ -105,80 +93,29 @@ public sealed class StripePaymentGateway
     /// <inheritdoc/>
     public async Task<PaymentSession> CreatePaymentAsync(PaymentInstruction instruction, CancellationToken ct)
     {
-        ArgumentNullException.ThrowIfNull(instruction);
-        if (instruction.AmountMinor <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(instruction), "A payment needs an amount above zero.");
-        }
-
-        // https only: the payer is sent back to this address carrying the order, so it must not travel in clear.
-        if (!Uri.TryCreate(instruction.ReturnUrl, UriKind.Absolute, out var returnUri)
-            || returnUri.Scheme != Uri.UriSchemeHttps)
-        {
-            throw new ArgumentException("The return URL must be an absolute https address.", nameof(instruction));
-        }
-
-        var client = CreateClient();
-        var currency = RequireCurrency();
-        var amount = StripeAmount.ToStripe(instruction.AmountMinor, currency);
-        var orderNumber = StripeText.Truncate(instruction.OrderNumber, MaxReferenceLength);
-        var productName = StripeText.Truncate(
-            string.IsNullOrWhiteSpace(instruction.Description) ? $"Order {orderNumber}" : instruction.Description.Trim(),
-            MaxProductNameLength);
-
-        // The order number is unique per attempt, so a retried call after a timeout opens no second session; the hash
-        // of the amount, currency and return address makes a changed request a new key instead of a stale session.
-        // The card is saved only on a customer the host got from EnsureCustomerAsync, and only when it asked for it.
-        var customerId = instruction.SavePaymentMethod && StripeIds.IsCustomer(instruction.CustomerRef)
-            ? instruction.CustomerRef
-            : null;
-        var key = StripeIdempotency.CheckoutKey(
-            orderNumber, instruction.AmountMinor, currency, instruction.ReturnUrl, customerId);
-        var session = await client.CreateCheckoutSessionAsync(
-            new StripeCheckoutInstruction(
-                orderNumber,
-                productName,
-                instruction.ReturnUrl,
-                currency,
-                amount,
-                LocaleFor(instruction.Language),
-                customerId,
-                key),
-            ct);
-        if (string.IsNullOrEmpty(session.Url))
-        {
-            throw new InvalidOperationException("Stripe opened a session without a payment page address.");
-        }
-
-        _logger.LogInformation("Opened Stripe Checkout Session {SessionId} for order {OrderNumber}", session.Id, orderNumber);
-        return new PaymentSession(session.Id, session.Url);
+        return await CreateCheckoutService().CreatePaymentAsync(instruction, ct);
     }
 
     /// <inheritdoc/>
     public async Task<GatewayPaymentStatus> GetStatusAsync(string gatewayOrderId, CancellationToken ct)
     {
-        var client = CreateClient();
-        StripeCheckoutSession session;
-        try
-        {
-            session = await client.GetCheckoutSessionAsync(gatewayOrderId, ct);
-        }
-        catch (StripeApiException ex) when (ex.IsMissingResource)
-        {
-            // A session Stripe does not know can never be paid: settle it as declined instead of raising.
-            _logger.LogWarning("Stripe does not know Checkout Session {SessionId}", gatewayOrderId);
-            return new GatewayPaymentStatus(GatewayPaymentState.Declined, null, MissingRawStatus);
-        }
+        return await CreateCheckoutService().GetStatusAsync(gatewayOrderId, ct);
+    }
 
-        var raw = $"{session.Status}/{session.PaymentStatus}".ToLowerInvariant();
-        if (session.PaymentStatus == StripePaymentStatus.Paid)
-        {
-            return MapPaidStatus(session, raw, gatewayOrderId);
-        }
-
-        return session.Status == StripeCheckoutStatus.Expired
-            ? new GatewayPaymentStatus(GatewayPaymentState.Declined, null, raw)
-            : new GatewayPaymentStatus(GatewayPaymentState.Pending, null, raw);
+    /// <inheritdoc/>
+    /// <remarks>
+    /// A Checkout Session holds no value that only the payer's browser has: Stripe settles the payment on its own page and
+    /// the return address carries nothing the plugin needs. What the host asks for here is therefore the session read
+    /// afresh, right when the payer comes back, so the payment settles on return without waiting for the next poll.
+    /// Reading is idempotent, so a payer who returns twice changes nothing. The parameters of the return request come from
+    /// the payer's browser and are never read.
+    /// </remarks>
+    public async Task<GatewayPaymentStatus> CompleteAsync(
+        string gatewayOrderId,
+        IReadOnlyDictionary<string, string> returnParameters,
+        CancellationToken ct)
+    {
+        return await CreateCheckoutService().GetStatusAsync(gatewayOrderId, ct);
     }
 
     /// <inheritdoc/>
@@ -188,7 +125,7 @@ public sealed class StripePaymentGateway
     /// </remarks>
     public async Task<string> RefundAsync(string gatewayOrderId, long amountMinor, CancellationToken ct)
     {
-        return await RefundCoreAsync(gatewayOrderId, amountMinor, null, ct);
+        return await CreateCheckoutService().RefundAsync(gatewayOrderId, amountMinor, null, ct);
     }
 
     /// <inheritdoc/>
@@ -199,56 +136,35 @@ public sealed class StripePaymentGateway
     public async Task<string> RefundAsync(RefundInstruction instruction, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(instruction);
-        return await RefundCoreAsync(
+        return await CreateCheckoutService().RefundAsync(
             instruction.GatewayOrderId, instruction.AmountMinor, StripeIdempotency.RefundKey(instruction.RefundId), ct);
     }
 
     /// <inheritdoc/>
-    /// <remarks>
-    /// Only an open Checkout Session is expired. A session that already expired answers
-    /// <see cref="PaymentCancelOutcome.AlreadyCancelled"/>; one the payer completed (paid or still settling) or one
-    /// Stripe does not know answers <see cref="PaymentCancelOutcome.NotCancellable"/>, since a refund is the way back.
-    /// </remarks>
     public async Task<PaymentCancelResult> CancelPaymentAsync(string gatewayOrderId, CancellationToken ct)
     {
-        var client = CreateClient();
-        StripeCheckoutSession session;
+        return await CreateCheckoutService().CancelPaymentAsync(gatewayOrderId, ct);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Reads the account behind the secret key, which proves the key works. See <see cref="StripeConnectionCheck"/>.
+    /// </remarks>
+    public async Task<PluginStatusReport> GetStatusAsync(CancellationToken ct)
+    {
+        IStripeApi client;
         try
         {
-            session = await client.GetCheckoutSessionAsync(gatewayOrderId, ct);
+            client = CreateClient();
         }
-        catch (StripeApiException ex) when (ex.IsMissingResource)
+        catch (InvalidOperationException)
         {
-            // A session Stripe does not know can never be paid, and there is nothing to expire.
-            _logger.LogWarning("Stripe does not know Checkout Session {SessionId}", gatewayOrderId);
-            return new PaymentCancelResult(PaymentCancelOutcome.NotCancellable, null);
+            // CreateClient refuses a missing or wrong kind of key with a fixed message that holds no key.
+            return StripeConnectionCheck.KeyRefused;
         }
 
-        var settled = CancelResultFor(session);
-        if (settled is not null)
-        {
-            return settled;
-        }
-
-        try
-        {
-            var expired = await client.ExpireCheckoutSessionAsync(session.Id, ct);
-            _logger.LogInformation("Expired Stripe Checkout Session {SessionId}", expired.Id);
-            return new PaymentCancelResult(PaymentCancelOutcome.Cancelled, expired.Id);
-        }
-        catch (StripeApiException)
-        {
-            // The expire call can lose a race with the payer finishing, or with a second cancel: read the session again
-            // and report what it is now. While it is still open the failure is real and is raised as it was.
-            var current = await client.GetCheckoutSessionAsync(session.Id, ct);
-            var result = CancelResultFor(current);
-            if (result is null)
-            {
-                throw;
-            }
-
-            return result;
-        }
+        var webhookConfigured = !string.IsNullOrWhiteSpace(GetConfig(StripeConfigKeys.WebhookSecret));
+        return await new StripeConnectionCheck(client, webhookConfigured, _logger).RunAsync(ct);
     }
 
     /// <inheritdoc/>
@@ -325,105 +241,24 @@ public sealed class StripePaymentGateway
         await CreateSavedMethodService().RemoveMethodAsync(customerRef, methodRef, ct);
     }
 
-    /// <summary>Refunds the payment of a paid Checkout Session.</summary>
-    /// <param name="gatewayOrderId">The Checkout Session id.</param>
-    /// <param name="amountMinor">The amount in ISO minor units.</param>
-    /// <param name="idempotencyKey">The key that makes a repeat a no-op at Stripe; null sends none.</param>
-    /// <param name="ct">Cancellation token.</param>
-    /// <returns>The Stripe refund id (<c>re_...</c>); the same one on a repeat under the same key.</returns>
-    /// <exception cref="ArgumentOutOfRangeException"><paramref name="amountMinor"/> is not above zero.</exception>
-    /// <exception cref="InvalidOperationException">The session holds no captured payment.</exception>
-    private async Task<string> RefundCoreAsync(string gatewayOrderId, long amountMinor, string? idempotencyKey, CancellationToken ct)
+    /// <summary>Builds the payment use cases, against the Stripe client of the saved secret key.</summary>
+    /// <returns>The service, working in the currency and with the options this instance is set to.</returns>
+    /// <exception cref="InvalidOperationException">
+    /// The secret key is not set, or is not a secret or restricted key.
+    /// </exception>
+    private StripeCheckoutService CreateCheckoutService()
     {
-        if (amountMinor <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(amountMinor), "A refund needs an amount above zero.");
-        }
-
-        var client = CreateClient();
-        var session = await client.GetCheckoutSessionAsync(gatewayOrderId, ct);
-        if (session.PaymentStatus != StripePaymentStatus.Paid || string.IsNullOrEmpty(session.PaymentIntentId))
-        {
-            throw new InvalidOperationException("The Stripe session holds no captured payment to refund.");
-        }
-
-        // The refund is converted with the currency Stripe charged, not the one configured now, which may have changed since.
-        var currency = session.Currency ?? RequireCurrency();
-        var refundId = await client.CreateRefundAsync(
-            new StripeRefundInstruction(
-                session.PaymentIntentId, StripeAmount.ToStripe(amountMinor, currency), session.Id, idempotencyKey),
-            ct);
-        _logger.LogInformation("Issued Stripe refund {RefundId} for session {SessionId}", refundId, session.Id);
-        return refundId;
+        return new StripeCheckoutService(CreateClient(), ConfiguredAlpha(), ReadCheckoutOptions(), _logger);
     }
 
-    /// <summary>
-    /// Maps a session Stripe says is paid, but only when Stripe states everything the host checks the payment against: the
-    /// session is the one asked about, the currency is one this plugin offers and the amount is positive. The host skips its
-    /// amount and currency check for a value that is missing, so a gap here would settle an invoice for any sum. Anything
-    /// less is pending with a warning, which credits nothing and keeps the payment open for an operator.
-    /// </summary>
-    /// <param name="session">The session as Stripe holds it, with a paid payment status.</param>
-    /// <param name="raw">The raw status text to report.</param>
-    /// <param name="requestedSessionId">The session id the host asked about.</param>
-    /// <returns>The paid status, or a pending one when something the host must check is missing.</returns>
-    private GatewayPaymentStatus MapPaidStatus(StripeCheckoutSession session, string raw, string requestedSessionId)
-    {
-        if (!string.Equals(session.Id, requestedSessionId, StringComparison.Ordinal))
-        {
-            return Hold(raw, requestedSessionId, SessionIdDiffers);
-        }
-
-        if (!StripeReceivedMoney.TryRead(session.Currency, session.AmountTotal, out var money, out var rejection))
-        {
-            return Hold(raw, requestedSessionId, rejection);
-        }
-
-        return new GatewayPaymentStatus(
-            GatewayPaymentState.Paid,
-            session.PaymentIntentId ?? session.Id,
-            raw,
-            money.AmountMinor,
-            money.CurrencyNumeric);
-    }
-
-    /// <summary>Answers pending for a session that is paid on Stripe but cannot be reported as paid, and logs why.</summary>
-    /// <param name="raw">The raw status text to report.</param>
-    /// <param name="requestedSessionId">The session id the host asked about.</param>
-    /// <param name="reason">The fixed reason, never text taken from Stripe's answer.</param>
-    /// <returns>The pending status.</returns>
-    private GatewayPaymentStatus Hold(string raw, string requestedSessionId, string reason)
-    {
-        _logger.LogWarning("Stripe Checkout Session {SessionId} is paid but is held as pending: {Reason}", requestedSessionId, reason);
-        return new GatewayPaymentStatus(GatewayPaymentState.Pending, null, raw);
-    }
-
-    /// <summary>Tells what a session that cannot be expired now amounts to as a cancel result.</summary>
-    /// <param name="session">The session as Stripe holds it.</param>
-    /// <returns>
-    /// <see cref="PaymentCancelOutcome.AlreadyCancelled"/> for an expired session, <see cref="PaymentCancelOutcome.NotCancellable"/>
-    /// for a completed one, or null while the session is still open and can be expired.
-    /// </returns>
-    private static PaymentCancelResult? CancelResultFor(StripeCheckoutSession session)
-    {
-        if (session.Status == StripeCheckoutStatus.Expired)
-        {
-            return new PaymentCancelResult(PaymentCancelOutcome.AlreadyCancelled, session.Id);
-        }
-
-        return session.Status == StripeCheckoutStatus.Complete || session.PaymentStatus == StripePaymentStatus.Paid
-            ? new PaymentCancelResult(PaymentCancelOutcome.NotCancellable, session.Id)
-            : null;
-    }
-
-    /// <summary>Builds the Stripe Checkout and refund client from the saved secret key.</summary>
+    /// <summary>Builds the Stripe Checkout, refund and account client from the saved secret key.</summary>
     /// <returns>The Stripe API port, implemented by the Infrastructure client.</returns>
     /// <exception cref="InvalidOperationException">
     /// The secret key is not set, or is not a secret or restricted key.
     /// </exception>
     private IStripeApi CreateClient()
     {
-        return new StripeApiClient(CreateTransport());
+        return new StripeApiClient(GetTransport());
     }
 
     /// <summary>Builds the Stripe stored credential client from the saved secret key.</summary>
@@ -433,15 +268,18 @@ public sealed class StripePaymentGateway
     /// </exception>
     private IStripeStoredApi CreateStoredClient()
     {
-        return new StripeStoredClient(CreateTransport());
+        return new StripeStoredClient(GetTransport());
     }
 
-    /// <summary>Builds the transport every Stripe call goes through from the saved secret key.</summary>
+    /// <summary>
+    /// Gets the transport every Stripe call goes through, built from the saved secret key. The key is read on every call,
+    /// since the admin may change it while the plugin is loaded; the transport is rebuilt only when it did.
+    /// </summary>
     /// <returns>The transport, which holds the key and sends it in the <c>Authorization</c> header only.</returns>
     /// <exception cref="InvalidOperationException">
     /// The secret key is not set, or is not a secret or restricted key.
     /// </exception>
-    private StripeTransport CreateTransport()
+    private StripeTransport GetTransport()
     {
         var key = GetConfig(StripeConfigKeys.SecretKey)?.Trim();
         if (string.IsNullOrEmpty(key))
@@ -455,7 +293,15 @@ public sealed class StripePaymentGateway
             throw new InvalidOperationException("Stripe secret_key must be a secret (sk_) or restricted (rk_) key.");
         }
 
-        return new StripeTransport(_http, key, _clock);
+        var current = _transport;
+        if (current is not null && current.UsesKey(key))
+        {
+            return current;
+        }
+
+        var created = new StripeTransport(_http, key, _clock);
+        _transport = created;
+        return created;
     }
 
     /// <summary>Builds the use cases that keep a client's cards at Stripe.</summary>
@@ -478,30 +324,22 @@ public sealed class StripePaymentGateway
         return new StripeStoredChargeService(CreateStoredClient(), ConfiguredAlpha(), _logger);
     }
 
+    /// <summary>Reads the Checkout settings the administrator may have saved.</summary>
+    /// <returns>The options; every blank setting keeps Stripe's own default.</returns>
+    private StripeCheckoutOptions ReadCheckoutOptions()
+    {
+        return StripeCheckoutOptions.FromSettings(
+            GetConfig(StripeConfigKeys.AutomaticTax),
+            GetConfig(StripeConfigKeys.ThreeDSecure),
+            GetConfig(StripeConfigKeys.StatementDescriptorSuffix),
+            GetConfig(StripeConfigKeys.PaymentMethodTypes));
+    }
+
     /// <summary>Reads the configured currency, defaulting when none is saved.</summary>
     /// <returns>The alpha code, upper case, or the raw saved text when the plugin does not offer it.</returns>
     private string ConfiguredAlpha()
     {
         var saved = GetConfig(StripeConfigKeys.Currency)?.Trim();
         return string.IsNullOrEmpty(saved) ? StripeCurrency.DefaultAlpha : saved.ToUpperInvariant();
-    }
-
-    /// <summary>Reads the configured currency and refuses one the plugin does not offer.</summary>
-    /// <returns>The alpha code, upper case.</returns>
-    /// <exception cref="InvalidOperationException">The saved currency is not one the plugin offers.</exception>
-    private string RequireCurrency()
-    {
-        var alpha = ConfiguredAlpha();
-        return StripeCurrency.TryGetNumeric(alpha, out _)
-            ? alpha
-            : throw new InvalidOperationException($"Stripe currency '{alpha}' is not one this plugin offers.");
-    }
-
-    /// <summary>Picks the Stripe page locale for a requested language.</summary>
-    /// <param name="language">The ISO 639-1 code the host asked for, or null.</param>
-    /// <returns>The language when Stripe's hosted page supports it; otherwise <c>auto</c>, which lets Stripe use the payer's browser.</returns>
-    private static string LocaleFor(string? language)
-    {
-        return language is not null && SupportedLocales.Contains(language.Trim()) ? language.Trim().ToLowerInvariant() : AutoLocale;
     }
 }

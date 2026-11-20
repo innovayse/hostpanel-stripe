@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "stripe",
   "name": "Stripe",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "author": "Innovayse",
   "description": "Card payments through Stripe Checkout, with refunds, and saved cards charged for renewals.",
   "type": "Payment",
@@ -21,6 +21,7 @@
   "integrationsCategory": "Payment Gateways",
   "capabilities": [
     "endpoints",
+    "paymentReturn",
     "storedCredentials"
   ],
   "api": {
@@ -40,14 +41,6 @@
       "required": true,
       "description": "setting.secretKey.help",
       "placeholder": "sk_live_..."
-    },
-    {
-      "key": "publishable_key",
-      "label": "setting.publishableKey",
-      "type": "text",
-      "required": false,
-      "description": "setting.publishableKey.help",
-      "placeholder": "pk_live_..."
     },
     {
       "key": "webhook_secret",
@@ -111,38 +104,99 @@
         { "value": "OMR", "label": "OMR" },
         { "value": "TND", "label": "TND" }
       ]
+    },
+    {
+      "key": "automatic_tax",
+      "label": "setting.automaticTax",
+      "type": "boolean",
+      "required": false,
+      "description": "setting.automaticTax.help",
+      "default": "false"
+    },
+    {
+      "key": "three_d_secure",
+      "label": "setting.threeDSecure",
+      "type": "select",
+      "required": false,
+      "description": "setting.threeDSecure.help",
+      "default": "automatic",
+      "options": [
+        { "value": "automatic", "label": "Automatic" },
+        { "value": "any", "label": "Every card that supports it" }
+      ]
+    },
+    {
+      "key": "statement_descriptor_suffix",
+      "label": "setting.statementDescriptorSuffix",
+      "type": "text",
+      "required": false,
+      "description": "setting.statementDescriptorSuffix.help",
+      "placeholder": "INVOICE"
+    },
+    {
+      "key": "payment_method_types",
+      "label": "setting.paymentMethodTypes",
+      "type": "select",
+      "required": false,
+      "description": "setting.paymentMethodTypes.help",
+      "default": "dashboard",
+      "options": [
+        { "value": "dashboard", "label": "As set in the Stripe dashboard" },
+        { "value": "card", "label": "Card only" },
+        { "value": "card,sepa_debit", "label": "Card and SEPA Direct Debit" },
+        { "value": "card,bacs_debit", "label": "Card and BACS Direct Debit" },
+        { "value": "card,sepa_debit,bacs_debit", "label": "Card, SEPA and BACS Direct Debit" }
+      ]
     }
   ],
   "locales": {
     "en": {
       "setting.secretKey": "Secret key",
       "setting.secretKey.help": "The secret (sk_) or restricted (rk_) API key from the Stripe dashboard. It is stored encrypted and never shown again.",
-      "setting.publishableKey": "Publishable key",
-      "setting.publishableKey.help": "The publishable (pk_) key. Checkout does not need it; it is kept for reference.",
       "setting.webhookSecret": "Webhook signing secret",
       "setting.webhookSecret.help": "The whsec_ secret of the webhook endpoint. Used to verify the events Stripe sends to /api/plugins/stripe/callback/webhook.",
       "setting.currency": "Currency",
-      "setting.currency.help": "The currency invoices are charged in. Stripe takes one currency per plugin instance. Defaults to USD."
+      "setting.currency.help": "The currency invoices are charged in. Stripe takes one currency per plugin instance. Defaults to USD.",
+      "setting.automaticTax": "Stripe Tax and invoice",
+      "setting.automaticTax.help": "Lets Stripe Tax work out the tax on each payment and create a Stripe invoice, so the payer gets a tax-correct receipt. The amount charged stays the invoice total, with the tax inside it. Needs Stripe Tax to be set up in the Stripe dashboard.",
+      "setting.threeDSecure": "3D Secure",
+      "setting.threeDSecure.help": "Automatic lets Stripe decide when to ask the payer to authenticate. The other choice asks on every card that supports it.",
+      "setting.statementDescriptorSuffix": "Statement descriptor suffix",
+      "setting.statementDescriptorSuffix.help": "Up to 22 characters added to the text on the payer's card statement, for example an invoice prefix. It needs at least one letter. Leave empty to add nothing.",
+      "setting.paymentMethodTypes": "Payment methods",
+      "setting.paymentMethodTypes.help": "Which methods Checkout offers. SEPA Direct Debit needs the currency EUR and BACS Direct Debit needs GBP. These are one-off payments: saved methods stay cards only."
     },
     "ru": {
       "setting.secretKey": "Секретный ключ",
       "setting.secretKey.help": "Секретный (sk_) или ограниченный (rk_) ключ API из панели Stripe. Хранится в зашифрованном виде и больше не показывается.",
-      "setting.publishableKey": "Публичный ключ",
-      "setting.publishableKey.help": "Публичный ключ (pk_). Для Checkout не нужен, хранится для справки.",
       "setting.webhookSecret": "Секрет подписи вебхука",
       "setting.webhookSecret.help": "Секрет whsec_ конечной точки вебхука. Нужен для проверки событий, которые Stripe отправляет на /api/plugins/stripe/callback/webhook.",
       "setting.currency": "Валюта",
-      "setting.currency.help": "Валюта, в которой выставляются счета. Stripe принимает одну валюту на экземпляр плагина. По умолчанию USD."
+      "setting.currency.help": "Валюта, в которой выставляются счета. Stripe принимает одну валюту на экземпляр плагина. По умолчанию USD.",
+      "setting.automaticTax": "Stripe Tax и счёт",
+      "setting.automaticTax.help": "Stripe Tax считает налог с каждого платежа, а Stripe создаёт счёт, поэтому плательщик получает квитанцию с верным налогом. Списывается сумма счёта, налог входит в неё. Нужно настроить Stripe Tax в панели Stripe.",
+      "setting.threeDSecure": "3D Secure",
+      "setting.threeDSecure.help": "Автоматически: Stripe сам решает, когда просить плательщика подтвердить платёж. Другой вариант просит подтверждение на каждой карте, которая это поддерживает.",
+      "setting.statementDescriptorSuffix": "Суффикс описания в выписке",
+      "setting.statementDescriptorSuffix.help": "До 22 символов, которые добавляются к тексту в выписке по карте плательщика, например префикс счёта. Нужна хотя бы одна буква. Оставьте пустым, чтобы ничего не добавлять.",
+      "setting.paymentMethodTypes": "Способы оплаты",
+      "setting.paymentMethodTypes.help": "Какие способы предлагает Checkout. Для SEPA Direct Debit нужна валюта EUR, для BACS Direct Debit нужна GBP. Это разовые платежи: сохранённые способы остаются только картами."
     },
     "hy": {
       "setting.secretKey": "Գաղտնի բանալի",
       "setting.secretKey.help": "Secret (sk_) կամ սահմանափակ (rk_) API բանալի Stripe-ի վահանակից։ Պահվում է գաղտնագրված և այլևս չի ցուցադրվում։",
-      "setting.publishableKey": "Հրապարակային բանալի",
-      "setting.publishableKey.help": "Հրապարակային (pk_) բանալի։ Checkout-ին պետք չէ, պահվում է տեղեկանքի համար։",
       "setting.webhookSecret": "Webhook-ի ստորագրման գաղտնիք",
       "setting.webhookSecret.help": "Webhook endpoint-ի whsec_ գաղտնիքը։ Օգտագործվում է Stripe-ի՝ /api/plugins/stripe/callback/webhook հասցեին ուղարկած իրադարձությունները ստուգելու համար։",
       "setting.currency": "Արժույթ",
-      "setting.currency.help": "Արժույթը, որով գանձվում են հաշիվները։ Stripe-ը մեկ plugin-ի համար ընդունում է մեկ արժույթ։ Լռելյայն՝ USD։"
+      "setting.currency.help": "Արժույթը, որով գանձվում են հաշիվները։ Stripe-ը մեկ plugin-ի համար ընդունում է մեկ արժույթ։ Լռելյայն՝ USD։",
+      "setting.automaticTax": "Stripe Tax և հաշիվ",
+      "setting.automaticTax.help": "Stripe Tax-ը հաշվարկում է յուրաքանչյուր վճարման հարկը, իսկ Stripe-ը ստեղծում է հաշիվ, որպեսզի վճարողը ստանա ճիշտ հարկով անդորրագիր։ Գանձվող գումարը մնում է հաշիվ-ապրանքագրի ընդհանուր գումարը՝ հարկը ներառյալ։ Stripe Tax-ը պետք է կարգավորված լինի Stripe-ի վահանակում։",
+      "setting.threeDSecure": "3D Secure",
+      "setting.threeDSecure.help": "Ավտոմատ ռեժիմում Stripe-ը ինքն է որոշում, երբ խնդրել վճարողին հաստատել վճարումը։ Մյուս տարբերակը խնդրում է հաստատում յուրաքանչյուր քարտի համար, որն աջակցում է դա։",
+      "setting.statementDescriptorSuffix": "Քաղվածքի նկարագրության վերջածանց",
+      "setting.statementDescriptorSuffix.help": "Մինչև 22 նիշ, որը ավելացվում է վճարողի քարտի քաղվածքի տեքստին, օրինակ՝ հաշվի նախածանց։ Պետք է առնվազն մեկ տառ։ Թողեք դատարկ, որպեսզի ոչինչ չավելացվի։",
+      "setting.paymentMethodTypes": "Վճարման եղանակներ",
+      "setting.paymentMethodTypes.help": "Checkout-ը որ եղանակներն է առաջարկում։ SEPA Direct Debit-ի համար պետք է EUR արժույթ, BACS Direct Debit-ի համար՝ GBP։ Սրանք մեկանգամյա վճարումներ են. պահված եղանակները մնում են միայն քարտեր։"
     }
   }
 }

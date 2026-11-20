@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using Innovayse.Hostpanel.Plugins.Stripe.Application.Interfaces;
 using Innovayse.Hostpanel.Plugins.Stripe.Domain;
+using Innovayse.Hostpanel.Plugins.Stripe.Domain.Enums;
 using Innovayse.Hostpanel.Plugins.Stripe.Infrastructure.Json;
 
 namespace Innovayse.Hostpanel.Plugins.Stripe.Infrastructure;
@@ -31,6 +32,21 @@ internal sealed class StripeApiClient : IStripeApi
     /// <summary>The path of the refunds collection.</summary>
     private const string RefundsPath = "/v1/refunds";
 
+    /// <summary>The path of the account the secret key belongs to.</summary>
+    private const string AccountPath = "/v1/account";
+
+    /// <summary>The <c>request_three_d_secure</c> value that asks for authentication on every card that supports it.</summary>
+    private const string AnyAuthentication = "any";
+
+    /// <summary>The text Stripe reads as true in a form field.</summary>
+    private const string TrueText = "true";
+
+    /// <summary>The <c>tax_behavior</c> value for a price that already contains its tax.</summary>
+    private const string InclusiveTax = "inclusive";
+
+    /// <summary>The value that lets Stripe copy what the payer entered onto the customer.</summary>
+    private const string AutoUpdate = "auto";
+
     /// <summary>The transport every call goes through.</summary>
     private readonly StripeTransport _transport;
 
@@ -56,6 +72,7 @@ internal sealed class StripeApiClient : IStripeApi
             new("line_items[0][price_data][product_data][name]", instruction.ProductName),
             new("metadata[orderNumber]", instruction.OrderNumber),
             new("payment_intent_data[metadata][orderNumber]", instruction.OrderNumber),
+            new("payment_intent_data[description]", instruction.ProductName),
             new("locale", instruction.Locale),
         };
 
@@ -66,9 +83,34 @@ internal sealed class StripeApiClient : IStripeApi
             form.Add(new("customer", instruction.CustomerId));
             form.Add(new("payment_intent_data[setup_future_usage]", OffSessionUsage));
         }
+        else if (instruction.PayerEmail is not null)
+        {
+            // Stripe refuses an e-mail address beside a customer: the customer already has one.
+            form.Add(new("customer_email", instruction.PayerEmail));
+        }
 
+        if (instruction.PayerEmail is not null)
+        {
+            form.Add(new("payment_intent_data[receipt_email]", instruction.PayerEmail));
+        }
+
+        AddOptions(form, instruction);
         var response = await _transport.SendAsync(HttpMethod.Post, SessionsPath, form, instruction.IdempotencyKey, ct);
         return ReadSession(response);
+    }
+
+    /// <inheritdoc/>
+    public async Task<StripeAccount> GetAccountAsync(CancellationToken ct)
+    {
+        var response = await _transport.SendAsync(HttpMethod.Get, AccountPath, null, null, ct);
+        try
+        {
+            return StripeAccountReader.FromJson(response);
+        }
+        catch (JsonException)
+        {
+            throw StripeApiException.InvalidResponse();
+        }
     }
 
     /// <inheritdoc/>
@@ -103,6 +145,45 @@ internal sealed class StripeApiClient : IStripeApi
         // partial refunds of the same amount are different refunds with different ids, so neither blocks the other.
         var response = await _transport.SendAsync(HttpMethod.Post, RefundsPath, form, instruction.IdempotencyKey, ct);
         return StripeJson.String(response, StripeFields.Id) ?? throw StripeApiException.InvalidResponse();
+    }
+
+    /// <summary>Adds the administrator's choices to a session form.</summary>
+    /// <param name="form">The form being built.</param>
+    /// <param name="instruction">What the session is opened for, carrying the options.</param>
+    private static void AddOptions(List<KeyValuePair<string, string>> form, StripeCheckoutInstruction instruction)
+    {
+        var options = instruction.Options;
+        for (var index = 0; index < options.PaymentMethodTypes.Count; index++)
+        {
+            form.Add(new($"payment_method_types[{index}]", options.PaymentMethodTypes[index]));
+        }
+
+        if (options.ThreeDSecure == StripeThreeDSecure.Any)
+        {
+            form.Add(new("payment_method_options[card][request_three_d_secure]", AnyAuthentication));
+        }
+
+        if (options.StatementDescriptorSuffix is not null)
+        {
+            form.Add(new("payment_intent_data[statement_descriptor_suffix]", options.StatementDescriptorSuffix));
+        }
+
+        if (!options.AutomaticTax)
+        {
+            return;
+        }
+
+        // The line item is priced tax inclusive, so the total the payer pays stays the host's invoice total and the
+        // host's amount check still holds; Stripe only works out how much of it is tax.
+        form.Add(new("automatic_tax[enabled]", TrueText));
+        form.Add(new("line_items[0][price_data][tax_behavior]", InclusiveTax));
+        form.Add(new("invoice_creation[enabled]", TrueText));
+        if (instruction.CustomerId is not null)
+        {
+            // Stripe Tax needs an address on an existing customer; this lets the payer's own entry fill it in.
+            form.Add(new("customer_update[address]", AutoUpdate));
+            form.Add(new("customer_update[name]", AutoUpdate));
+        }
     }
 
     /// <summary>Refuses a value that is not a Checkout Session id, so it cannot alter the request path.</summary>
