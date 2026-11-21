@@ -56,6 +56,27 @@ public sealed class StripeCheckoutOptionsTests
         options.PaymentMethodTypes.Should().Equal("card", "sepa_debit");
     }
 
+    /// <summary>
+    /// A payer may save a card always, and a SEPA bank account only when the setting offers it and the instance
+    /// charges in euro; BACS Direct Debit is never saved.
+    /// </summary>
+    /// <param name="setting">The <c>payment_method_types</c> setting.</param>
+    /// <param name="currency">The currency of the instance.</param>
+    /// <param name="expected">The names of the expected types.</param>
+    [Theory]
+    [InlineData(null, "EUR", new[] { "Card" })]
+    [InlineData("card", "EUR", new[] { "Card" })]
+    [InlineData("card,sepa_debit", "EUR", new[] { "Card", "SepaDebit" })]
+    [InlineData("card,sepa_debit", "USD", new[] { "Card" })]
+    [InlineData("card,bacs_debit", "GBP", new[] { "Card" })]
+    [InlineData("card,sepa_debit,bacs_debit", "EUR", new[] { "Card", "SepaDebit" })]
+    public void SavedMethodTypes_FollowTheSettingAndTheCurrency(string? setting, string currency, string[] expected)
+    {
+        var options = StripeCheckoutOptions.FromSettings(null, null, null, setting);
+
+        options.SavedMethodTypes(currency).Select(type => type.ToString()).Should().Equal(expected);
+    }
+
     /// <summary>The suffix loses the characters Stripe refuses, is cut to its limit and is dropped when no letter is left.</summary>
     /// <param name="value">The saved text.</param>
     /// <param name="expected">The suffix sent to Stripe.</param>

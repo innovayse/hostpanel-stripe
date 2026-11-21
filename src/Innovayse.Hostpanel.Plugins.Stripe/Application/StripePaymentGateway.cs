@@ -21,11 +21,11 @@ namespace Innovayse.Hostpanel.Plugins.Stripe.Application;
 /// state). This is the entry point named in <c>plugin.json</c>: it reads the settings, is the one place that composes the
 /// Infrastructure client, since the host builds the plugin from its configuration, and hands each call to the use case
 /// that holds its rules: <see cref="StripeCheckoutService"/> (create, status, refund, cancel),
-/// <see cref="StripeSavedMethodService"/> and <see cref="StripeStoredChargeService"/> (cards kept at Stripe and charged
-/// without the payer present, <see cref="IStoredCredentialPlugin"/>), <see cref="StripeConnectionCheck"/> (the admin's
-/// Test connection) and <see cref="StripeWebhookEndpoint"/> (the webhook the host forwards to the callback route declared
-/// in <c>plugin.json</c>, <see cref="IPluginEndpoints"/>). Configured from the admin Integrations page via
-/// <c>integration:stripe:*</c> settings.
+/// <see cref="StripeSavedMethodService"/> and <see cref="StripeStoredChargeService"/> (cards and SEPA bank accounts
+/// kept at Stripe and charged without the payer present, <see cref="IStoredCredentialPlugin"/>),
+/// <see cref="StripeConnectionCheck"/> (the admin's Test connection) and <see cref="StripeWebhookEndpoint"/> (the
+/// webhook the host forwards to the callback route declared in <c>plugin.json</c>, <see cref="IPluginEndpoints"/>).
+/// Configured from the admin Integrations page via <c>integration:stripe:*</c> settings.
 /// </summary>
 public sealed class StripePaymentGateway
     : PaymentGatewayBase, IPaymentCancelPlugin, IPaymentReturnPlugin, IStoredCredentialPlugin, IPluginEndpoints, IPluginStatus
@@ -311,7 +311,7 @@ public sealed class StripePaymentGateway
     /// </exception>
     private StripeSavedMethodService CreateSavedMethodService()
     {
-        return new StripeSavedMethodService(CreateStoredClient(), _logger);
+        return new StripeSavedMethodService(CreateStoredClient(), ReadCheckoutOptions(), ConfiguredAlpha(), _logger);
     }
 
     /// <summary>Builds the use cases that charge a saved card.</summary>

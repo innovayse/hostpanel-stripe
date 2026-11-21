@@ -30,6 +30,7 @@ public sealed class StripeStoredClientTests
         return new StripeIntentInstruction(
             StripeSamples.CustomerId,
             StripeSamples.MethodId,
+            StripePaymentMethodType.Card,
             1001,
             "USD",
             "INV-7",
@@ -113,7 +114,8 @@ public sealed class StripeStoredClientTests
                 "https://checkout.stripe.com/c/pay/cs_test_setup1"));
 
         var session = await CreateClient().CreateSetupSessionAsync(
-            new StripeSetupInstruction(StripeSamples.CustomerId, "https://portal.example.com/cards"),
+            new StripeSetupInstruction(
+                StripeSamples.CustomerId, "https://portal.example.com/cards", [StripePaymentMethodType.Card], null),
             CancellationToken.None);
 
         session.Id.Should().Be(StripeSamples.SessionId);
@@ -123,8 +125,29 @@ public sealed class StripeStoredClientTests
         call.Path.Should().Be("/v1/checkout/sessions");
         call.Body.Should().Contain("mode=setup")
             .And.Contain("customer=cus_Test1")
-            .And.Contain("payment_method_types%5B0%5D=card");
+            .And.Contain("payment_method_types%5B0%5D=card")
+            .And.NotContain("currency");
         call.Body.Should().Contain("success_url=https%3A%2F%2Fportal.example.com%2Fcards");
+    }
+
+    /// <summary>A setup page that offers a bank debit lists every type and carries the currency Stripe needs.</summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task CreateSetupSessionAsync_WithABankDebit_ListsEveryTypeAndSendsTheCurrency()
+    {
+        _stripe.Enqueue(StripeSamples.SetupSession("open", null, null, url: "https://checkout.stripe.com/c/pay/x"));
+
+        await CreateClient().CreateSetupSessionAsync(
+            new StripeSetupInstruction(
+                StripeSamples.CustomerId,
+                "https://portal.example.com/cards",
+                [StripePaymentMethodType.Card, StripePaymentMethodType.SepaDebit],
+                "EUR"),
+            CancellationToken.None);
+
+        _stripe.Requests.Single().Body.Should().Contain("payment_method_types%5B0%5D=card")
+            .And.Contain("payment_method_types%5B1%5D=sepa_debit")
+            .And.Contain("currency=eur");
     }
 
     /// <summary>A setup session is read with its SetupIntent and the card it stored expanded.</summary>
@@ -144,22 +167,56 @@ public sealed class StripeStoredClientTests
     }
 
     /// <summary>
-    /// The cards of a customer are listed by type card, and a method that is not a card is read without card members.
+    /// The saved methods of a customer are listed with one call per storable type, cards and SEPA bank accounts, and
+    /// the answers are joined; a bank account carries its last four digits and no expiry.
     /// </summary>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Fact]
-    public async Task ListPaymentMethodsAsync_ListsCardsOfTheCustomer()
+    public async Task ListPaymentMethodsAsync_ListsEveryStorableTypeOfTheCustomer()
     {
-        _stripe.Enqueue(
-            StripeSamples.List(false, StripeSamples.Method(), StripeSamples.Method("pm_Test2", type: "sepa_debit")));
+        _stripe.Enqueue(StripeSamples.List(false, StripeSamples.Method()));
+        _stripe.Enqueue(StripeSamples.List(false, StripeSamples.Method("pm_Test2", type: "sepa_debit", last4: "3000")));
 
         var methods = await CreateClient().ListPaymentMethodsAsync(StripeSamples.CustomerId, CancellationToken.None);
 
         methods.Should().HaveCount(2);
-        methods[0].IsCard.Should().BeTrue();
+        methods[0].Type.Should().Be(StripePaymentMethodType.Card);
         methods[0].Last4.Should().Be("4242");
-        methods[1].IsCard.Should().BeFalse();
-        _stripe.Requests.Single().Path.Should().Be("/v1/payment_methods?customer=cus_Test1&type=card&limit=100");
+        methods[1].Type.Should().Be(StripePaymentMethodType.SepaDebit);
+        methods[1].Last4.Should().Be("3000");
+        methods[1].ExpiryMonth.Should().Be(0);
+        methods[1].ExpiryYear.Should().Be(0);
+        _stripe.Requests.Select(request => request.Path).Should().Equal(
+            "/v1/payment_methods?customer=cus_Test1&type=card&limit=100",
+            "/v1/payment_methods?customer=cus_Test1&type=sepa_debit&limit=100");
+    }
+
+    /// <summary>A method of a type the plugin does not know is read as such, with no card members.</summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task GetPaymentMethodAsync_AnUnknownType_IsReadAsOther()
+    {
+        _stripe.Enqueue(StripeSamples.Method(type: "us_bank_account"));
+
+        var method = await CreateClient().GetPaymentMethodAsync(StripeSamples.MethodId, CancellationToken.None);
+
+        method.Type.Should().Be(StripePaymentMethodType.Other);
+        method.Last4.Should().BeNull();
+    }
+
+    /// <summary>A charge of a bank account is restricted to the account's own type.</summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task CreatePaymentIntentAsync_RestrictsTheIntentToTheTypeOfTheMethod()
+    {
+        _stripe.Enqueue(StripeSamples.Intent("processing"));
+
+        await CreateClient().CreatePaymentIntentAsync(
+            Charge() with { MethodType = StripePaymentMethodType.SepaDebit, Currency = "EUR" },
+            CancellationToken.None);
+
+        _stripe.Requests.Single().Body.Should().Contain("payment_method_types%5B0%5D=sepa_debit")
+            .And.Contain("currency=eur");
     }
 
     /// <summary>A card whose expiry cannot be one is an invalid response, not a card.</summary>

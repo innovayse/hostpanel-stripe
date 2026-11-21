@@ -286,7 +286,7 @@ public sealed class StripeSavedMethodTests
     [Fact]
     public async Task CompleteSaveMethodAsync_AMethodThatIsNotACardOfTheCustomer_IsNotSaved()
     {
-        Stripe.Enqueue(StripeSamples.SetupSession(method: StripeSamples.Method(type: "sepa_debit")));
+        Stripe.Enqueue(StripeSamples.SetupSession(method: StripeSamples.Method(type: "us_bank_account")));
         Stripe.Enqueue(
             StripeSamples.SetupSession(method: StripeSamples.Method(customer: StripeSamples.OtherCustomerId)));
         var gateway = _harness.Create();
@@ -335,6 +335,7 @@ public sealed class StripeSavedMethodTests
             StripeSamples.Method(),
             StripeSamples.Method("pm_Second", brand: "amex", last4: "0005", month: 1, year: 2031),
             StripeSamples.Method("pm_Third", brand: "evil<script>", last4: "12ab")));
+        Stripe.Enqueue(StripeSamples.List(false));
 
         var methods = await _harness.Create().ListMethodsAsync(StripeSamples.CustomerId, CancellationToken.None);
 
@@ -344,6 +345,94 @@ public sealed class StripeSavedMethodTests
             new SavedMethod("pm_Third", null, null, 12, 2030, false));
     }
 
+    /// <summary>
+    /// A SEPA bank account is listed as a bank account with no brand and no expiry, so the host does not draw it as a
+    /// card; a card stays a card.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task ListMethodsAsync_ABankAccount_IsABankAccountWithNoBrandAndNoExpiry()
+    {
+        Stripe.Enqueue(StripeSamples.Customer(defaultMethod: "pm_Bank"));
+        Stripe.Enqueue(StripeSamples.List(false, StripeSamples.Method()));
+        Stripe.Enqueue(StripeSamples.List(false, StripeSamples.Method("pm_Bank", type: "sepa_debit", last4: "3000")));
+
+        var methods = await _harness.Create().ListMethodsAsync(StripeSamples.CustomerId, CancellationToken.None);
+
+        methods.Should().HaveCount(2);
+        methods[0].Kind.Should().Be(SavedMethodKind.Card);
+        methods[1].Should().Be(
+            new SavedMethod("pm_Bank", null, "3000", 0, 0, true) { Kind = SavedMethodKind.BankAccount });
+        methods[1].HasExpiry.Should().BeFalse();
+    }
+
+    /// <summary>A bank account the payer saved on Stripe's page is reported as saved.</summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task CompleteSaveMethodAsync_ASepaBankAccountOfTheCustomer_IsSaved()
+    {
+        Stripe.Enqueue(StripeSamples.SetupSession(method: StripeSamples.Method(type: "sepa_debit", last4: "3000")));
+        Stripe.Enqueue(StripeSamples.Customer());
+
+        var result = await _harness.Create().CompleteSaveMethodAsync(StripeSamples.SessionId, CancellationToken.None);
+
+        result.Saved.Should().BeTrue();
+        result.Method.Should().Be(
+            new SavedMethod(StripeSamples.MethodId, null, "3000", 0, 0, false) { Kind = SavedMethodKind.BankAccount });
+    }
+
+    /// <summary>
+    /// The setup page offers a card alone by default, and a SEPA bank account too only when the setting offers it and
+    /// the instance charges in euro; the currency is sent only then.
+    /// </summary>
+    /// <param name="types">The saved <c>payment_method_types</c> setting.</param>
+    /// <param name="currency">The currency of the instance.</param>
+    /// <param name="offersTheBankDebit">Whether the page offers a bank debit.</param>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Theory]
+    [InlineData(null, "EUR", false)]
+    [InlineData("card,sepa_debit", "EUR", true)]
+    [InlineData("card,sepa_debit", "USD", false)]
+    [InlineData("card,bacs_debit", "GBP", false)]
+    public async Task BeginSaveMethodAsync_OffersTheBankDebitOnlyWhenTheSettingAndTheCurrencyAllowIt(
+        string? types, string currency, bool offersTheBankDebit)
+    {
+        Stripe.Enqueue(StripeSamples.SetupSession("open", null, null, url: "https://checkout.stripe.com/c/pay/x"));
+        var gateway = _harness.Create(new()
+        {
+            ["integration:stripe:payment_method_types"] = types,
+            ["integration:stripe:currency"] = currency,
+        });
+
+        await gateway.BeginSaveMethodAsync(
+            new SaveMethodContext(StripeSamples.CustomerId, ReturnUrl), CancellationToken.None);
+
+        var body = Stripe.Requests.Single().Body;
+        body.Should().Contain("payment_method_types%5B0%5D=card");
+        if (offersTheBankDebit)
+        {
+            body.Should().Contain("payment_method_types%5B1%5D=sepa_debit").And.Contain("currency=eur");
+        }
+        else
+        {
+            body.Should().NotContain("sepa_debit").And.NotContain("bacs_debit").And.NotContain("currency");
+        }
+    }
+
+    /// <summary>A default can be set on a bank account attached to the customer.</summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task SetDefaultMethodAsync_AcceptsABankAccountAttachedToTheCustomer()
+    {
+        Stripe.Enqueue(StripeSamples.Method(type: "sepa_debit", last4: "3000"));
+        Stripe.Enqueue(StripeSamples.Customer(defaultMethod: StripeSamples.MethodId));
+
+        await _harness.Create().SetDefaultMethodAsync(
+            StripeSamples.CustomerId, StripeSamples.MethodId, CancellationToken.None);
+
+        Stripe.Requests[1].Path.Should().Be("/v1/customers/cus_Test1");
+    }
+
     /// <summary>A listed method that belongs to another customer is not passed on.</summary>
     /// <returns>A task that completes when the assertions have run.</returns>
     [Fact]
@@ -351,6 +440,7 @@ public sealed class StripeSavedMethodTests
     {
         Stripe.Enqueue(StripeSamples.Customer());
         Stripe.Enqueue(StripeSamples.List(false, StripeSamples.Method(customer: StripeSamples.OtherCustomerId)));
+        Stripe.Enqueue(StripeSamples.List(false));
 
         var act = () => _harness.Create().ListMethodsAsync(StripeSamples.CustomerId, CancellationToken.None);
 
@@ -483,6 +573,7 @@ public sealed class StripeSavedMethodTests
     {
         Stripe.Enqueue(StripeSamples.Customer(defaultMethod: StripeSamples.MethodId));
         Stripe.Enqueue(StripeSamples.List(false, StripeSamples.Method()));
+        Stripe.Enqueue(StripeSamples.List(false));
         Stripe.Enqueue(
             HttpStatusCode.Unauthorized,
             """{"error":{"type":"invalid_request_error","message":"Invalid API Key sk_test_UNIQUE_MARKER_123"}}""");

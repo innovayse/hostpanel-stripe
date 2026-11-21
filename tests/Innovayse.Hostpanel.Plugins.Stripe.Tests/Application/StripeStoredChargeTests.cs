@@ -960,4 +960,65 @@ public sealed class StripeStoredChargeTests
         await key.Should().ThrowAsync<ArgumentException>();
         Stripe.Requests.Should().BeEmpty();
     }
+
+    /// <summary>
+    /// A SEPA bank account is charged in euro, restricted to its own type, and the debit that is still processing is
+    /// a pending outcome, never a paid one.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task ChargeAsync_ASepaBankAccountInEuro_IsPendingWhileTheDebitProcesses()
+    {
+        Stripe.Enqueue(StripeSamples.List(false));
+        Stripe.Enqueue(StripeSamples.Method(type: "sepa_debit", last4: "3000"));
+        Stripe.Enqueue(StripeSamples.Intent("processing", currency: "eur"));
+        var gateway = _harness.Create(new Dictionary<string, string?> { ["integration:stripe:currency"] = "EUR" });
+
+        var result = await gateway.ChargeAsync(Instruction(currency: "978"), CancellationToken.None);
+
+        result.Should().Be(new StoredChargeResult(StoredChargeOutcome.Pending, null, null, null, null));
+        Stripe.Requests[2].Body.Should().Contain("payment_method_types%5B0%5D=sepa_debit")
+            .And.Contain("currency=eur")
+            .And.Contain("confirm=true")
+            .And.Contain("off_session=true");
+    }
+
+    /// <summary>When the bank debit settles, the lookup of the same key reports it as taken with its amount.</summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task FindChargeAsync_ASettledBankDebit_IsSucceeded()
+    {
+        Stripe.Enqueue(StripeSamples.List(false, StripeSamples.Intent("succeeded", received: 1001, currency: "eur")));
+
+        var lookup = await _harness.Create().FindChargeAsync(
+            StripeSamples.CustomerId, StripeSamples.ChargeKey, CancellationToken.None);
+
+        lookup.Should().Be(
+            new StoredChargeLookup(true, StoredChargeOutcome.Succeeded, StripeSamples.IntentId, 1001, "978", null));
+    }
+
+    /// <summary>
+    /// A SEPA bank account is not charged in another currency, and a bank account of another type is never charged:
+    /// the charge is declined and nothing is posted.
+    /// </summary>
+    /// <param name="type">Stripe's type of the saved method.</param>
+    /// <param name="currency">The currency of the instance.</param>
+    /// <param name="numeric">The ISO 4217 numeric code of that currency.</param>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Theory]
+    [InlineData("sepa_debit", "USD", "840")]
+    [InlineData("bacs_debit", "GBP", "826")]
+    [InlineData("us_bank_account", "USD", "840")]
+    public async Task ChargeAsync_AMethodThatCannotBeChargedInTheCurrency_IsDeclinedWithoutAPost(
+        string type, string currency, string numeric)
+    {
+        Stripe.Enqueue(StripeSamples.List(false));
+        Stripe.Enqueue(StripeSamples.Method(type: type));
+        var gateway = _harness.Create(new Dictionary<string, string?> { ["integration:stripe:currency"] = currency });
+
+        var result = await gateway.ChargeAsync(Instruction(currency: numeric), CancellationToken.None);
+
+        result.Outcome.Should().Be(StoredChargeOutcome.Declined);
+        Stripe.Requests.Should().NotContain(request => request.Method == HttpMethod.Post);
+    }
 }

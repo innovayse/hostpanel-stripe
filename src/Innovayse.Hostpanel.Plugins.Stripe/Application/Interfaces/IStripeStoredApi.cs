@@ -73,10 +73,10 @@ internal interface IStripeStoredApi
     /// <exception cref="StripeApiException">Stripe answered with an error status or something unusable.</exception>
     Task<StripePaymentMethod> GetPaymentMethodAsync(string methodId, CancellationToken ct);
 
-    /// <summary>Lists the cards attached to a customer.</summary>
+    /// <summary>Lists the saved methods attached to a customer: its cards and its SEPA bank accounts.</summary>
     /// <param name="customerId">The customer id.</param>
     /// <param name="ct">Cancellation token.</param>
-    /// <returns>The first hundred cards, which is far more than a customer holds.</returns>
+    /// <returns>The first hundred methods of each storable type, which is far more than a customer holds.</returns>
     /// <exception cref="ArgumentException"><paramref name="customerId"/> is not a customer id.</exception>
     /// <exception cref="StripeApiException">Stripe answered with an error status or something unusable.</exception>
     Task<IReadOnlyList<StripePaymentMethod>> ListPaymentMethodsAsync(string customerId, CancellationToken ct);

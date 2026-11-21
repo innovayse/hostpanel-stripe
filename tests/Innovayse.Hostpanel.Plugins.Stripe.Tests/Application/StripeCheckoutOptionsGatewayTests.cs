@@ -1,4 +1,5 @@
 using Hostpanel.Sdk.Plugins.Payment;
+using Innovayse.Hostpanel.Plugins.Stripe.Domain;
 using Innovayse.Hostpanel.Plugins.Stripe.Tests.Fixtures;
 
 namespace Innovayse.Hostpanel.Plugins.Stripe.Tests.Application;
@@ -132,6 +133,97 @@ public sealed class StripeCheckoutOptionsGatewayTests
         var request = await OpenAsync(Instruction(), new() { ["integration:stripe:payment_method_types"] = "dashboard" });
 
         request.Body.Should().NotContain("payment_method_types");
+    }
+
+    /// <summary>
+    /// Invoice lines that add up to the amount become one line each, so the page and the Stripe invoice are itemised.
+    /// </summary>
+    [Fact]
+    public async Task CreatePaymentAsync_WithLinesThatAddUp_SendsOneLineEachAsync()
+    {
+        var lines = new[] { new PaymentInvoiceLine("Hosting", 2, 400), new PaymentInvoiceLine("Domain", 1, 201) };
+
+        var request = await OpenAsync(Instruction() with { Lines = lines });
+
+        request.Body.Should().Contain("line_items%5B0%5D%5Bquantity%5D=2")
+            .And.Contain("line_items%5B0%5D%5Bprice_data%5D%5Bunit_amount%5D=400")
+            .And.Contain("line_items%5B0%5D%5Bprice_data%5D%5Bproduct_data%5D%5Bname%5D=Hosting")
+            .And.Contain("line_items%5B1%5D%5Bquantity%5D=1")
+            .And.Contain("line_items%5B1%5D%5Bprice_data%5D%5Bunit_amount%5D=201")
+            .And.Contain("line_items%5B1%5D%5Bprice_data%5D%5Bproduct_data%5D%5Bname%5D=Domain")
+            .And.NotContain("line_items%5B2%5D");
+    }
+
+    /// <summary>With automatic tax every line is priced tax inclusive, not only the first.</summary>
+    [Fact]
+    public async Task CreatePaymentAsync_WithLinesAndAutomaticTax_PricesEveryLineTaxInclusiveAsync()
+    {
+        var lines = new[] { new PaymentInvoiceLine("Hosting", 2, 400), new PaymentInvoiceLine("Domain", 1, 201) };
+
+        var request = await OpenAsync(
+            Instruction() with { Lines = lines }, new() { ["integration:stripe:automatic_tax"] = "true" });
+
+        request.Body.Should().Contain("line_items%5B0%5D%5Bprice_data%5D%5Btax_behavior%5D=inclusive")
+            .And.Contain("line_items%5B1%5D%5Bprice_data%5D%5Btax_behavior%5D=inclusive");
+    }
+
+    /// <summary>
+    /// Lines that do not add up to the amount are not sent: the payer is charged the host's amount on one line.
+    /// </summary>
+    [Fact]
+    public async Task CreatePaymentAsync_WithLinesThatDoNotAddUp_SendsTheSingleLineAsync()
+    {
+        var lines = new[] { new PaymentInvoiceLine("Hosting", 1, 400) };
+
+        var request = await OpenAsync(Instruction() with { Lines = lines });
+
+        request.Body.Should().Contain("line_items%5B0%5D%5Bprice_data%5D%5Bunit_amount%5D=1001")
+            .And.Contain("line_items%5B0%5D%5Bquantity%5D=1")
+            .And.Contain("product_data%5D%5Bname%5D=Invoice+%237")
+            .And.NotContain("line_items%5B1%5D");
+    }
+
+    /// <summary>
+    /// A changed invoice line is a new idempotency key, because Stripe refuses a key reused with other parameters.
+    /// </summary>
+    [Fact]
+    public async Task CreatePaymentAsync_AChangedLine_UsesAnotherIdempotencyKeyAsync()
+    {
+        var first = new[] { new PaymentInvoiceLine("Hosting", 1, 1001) };
+        var second = new[] { new PaymentInvoiceLine("Hosting plan", 1, 1001) };
+
+        var plain = await OpenAsync(Instruction());
+        var withLine = await OpenAsync(Instruction() with { Lines = first });
+        var renamed = await OpenAsync(Instruction() with { Lines = second });
+        var again = await OpenAsync(Instruction() with { Lines = first });
+
+        new[] { plain.IdempotencyKey, withLine.IdempotencyKey, renamed.IdempotencyKey }.Should().OnlyHaveUniqueItems();
+        again.IdempotencyKey.Should().Be(withLine.IdempotencyKey);
+    }
+
+    /// <summary>
+    /// A session whose body is the single line every earlier release sent keeps the key that release computed, so a
+    /// retry across an upgrade finds the session already open instead of opening a second one. That holds with no
+    /// invoice lines, with lines that cannot be used, and with one line that is the whole amount under the payment's
+    /// name.
+    /// </summary>
+    [Fact]
+    public async Task CreatePaymentAsync_TheSingleLine_KeepsTheKeyOfTheEarlierReleaseAsync()
+    {
+        var earlierKey = StripeIdempotency.CheckoutKey(
+            "INV7-1700000000",
+            1001,
+            "USD",
+            "https://portal.example.com/payment/result?invoice=7",
+            null,
+            "payer@example.com\n" + StripeCheckoutOptions.FromSettings(null, null, null, null).Fingerprint());
+        var payer = Instruction() with { PayerEmail = "payer@example.com" };
+        var unusable = new[] { new PaymentInvoiceLine("Hosting", 1, 400) };
+        var whole = new[] { new PaymentInvoiceLine("Invoice #7", 1, 1001) };
+
+        (await OpenAsync(payer)).IdempotencyKey.Should().Be(earlierKey);
+        (await OpenAsync(payer with { Lines = unusable })).IdempotencyKey.Should().Be(earlierKey);
+        (await OpenAsync(payer with { Lines = whole })).IdempotencyKey.Should().Be(earlierKey);
     }
 
     /// <summary>A changed setting or address is a new idempotency key, because Stripe refuses a key reused with other parameters.</summary>

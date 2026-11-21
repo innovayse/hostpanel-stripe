@@ -66,6 +66,9 @@ internal static class StripeFields
     /// <summary>The card members of a payment method.</summary>
     public const string Card = "card";
 
+    /// <summary>The SEPA Direct Debit members of a payment method.</summary>
+    public const string SepaDebit = "sepa_debit";
+
     /// <summary>The card network of a card.</summary>
     public const string Brand = "brand";
 

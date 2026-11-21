@@ -1,6 +1,7 @@
 using System.Text;
 using Hostpanel.Sdk.Plugins.Endpoints;
 using Hostpanel.Sdk.Plugins.Enums;
+using Hostpanel.Sdk.Plugins.Host;
 using Hostpanel.Sdk.Plugins.Store;
 using Innovayse.Hostpanel.Plugins.Stripe.Tests.Domain;
 using Innovayse.Hostpanel.Plugins.Stripe.Tests.Fixtures;
@@ -33,8 +34,17 @@ public sealed class StripeWebhookEndpointTests
     /// <param name="area">The area the call is made through.</param>
     /// <param name="route">The declared route that matched.</param>
     /// <param name="store">The store the host hands the call; the fake store of the test when null.</param>
+    /// <param name="host">
+    /// The host API the call carries; a host that cannot be asked to read an order when null.
+    /// </param>
     /// <returns>The call.</returns>
-    private PluginCall CallWith(string body, string? signature, PluginArea area = PluginArea.Callback, string route = "/webhook", IPluginStore? store = null)
+    private PluginCall CallWith(
+        string body,
+        string? signature,
+        PluginArea area = PluginArea.Callback,
+        string route = "/webhook",
+        IPluginStore? store = null,
+        IPluginHostApi? host = null)
     {
         var headers = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase)
         {
@@ -53,7 +63,7 @@ public sealed class StripeWebhookEndpointTests
             Route = route,
             Language = "en",
             Caller = new PluginCaller { UserRef = "callback" },
-            Host = new FakePluginHost(),
+            Host = host ?? new FakePluginHost(),
             Store = store ?? _store,
             Headers = headers,
             Body = Encoding.UTF8.GetBytes(body),
@@ -338,5 +348,147 @@ public sealed class StripeWebhookEndpointTests
         reply.Status.Should().Be(200);
         _store.Values["stripe:event:evt_7"].Should().Be(recorded);
         _harness.Log.Messages.Should().Contain(message => message.Contains("evt_7") && message.Contains("verified"));
+    }
+
+    /// <summary>
+    /// Builds a signed Checkout Session event of a type, for the session <c>cs_test_1</c> unless another id is named.
+    /// </summary>
+    /// <param name="type">The Stripe event type.</param>
+    /// <param name="paymentStatus">The payment status of the session.</param>
+    /// <param name="sessionId">The session id.</param>
+    /// <returns>The body.</returns>
+    private static string SessionEvent(string type, string paymentStatus, string sessionId = "cs_test_1")
+    {
+        return "{\"id\":\"evt_3\",\"type\":\"" + type + "\",\"data\":{\"object\":{\"id\":\"" + sessionId
+            + "\",\"payment_status\":\"" + paymentStatus + "\",\"amount_total\":1001,\"currency\":\"usd\"}}}";
+    }
+
+    /// <summary>
+    /// A session that was paid, whose delayed payment failed or that expired makes the plugin ask the host to read that
+    /// order once, by the session id the host stored; the answer to Stripe is still the plain acknowledgement.
+    /// </summary>
+    /// <param name="type">The Stripe event type.</param>
+    /// <param name="paymentStatus">The payment status of the session.</param>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Theory]
+    [InlineData("checkout.session.completed", "paid")]
+    [InlineData("checkout.session.async_payment_succeeded", "paid")]
+    [InlineData("checkout.session.async_payment_failed", "unpaid")]
+    [InlineData("checkout.session.expired", "unpaid")]
+    public async Task Handle_AsksTheHostToReadTheOrderOfASettledSessionAsync(string type, string paymentStatus)
+    {
+        var host = new RecordingPaymentHost();
+        var body = SessionEvent(type, paymentStatus);
+
+        var reply = await DeliverAsync(CallWith(body, Sign(body, Now), host: host));
+
+        reply.Status.Should().Be(200);
+        host.Requested.Should().Equal("cs_test_1");
+    }
+
+    /// <summary>
+    /// A session that only finished with the money still to come, and the events that carry no session, send no hint,
+    /// because nothing about an order changed that the host could read.
+    /// </summary>
+    /// <param name="type">The Stripe event type.</param>
+    /// <param name="payload">The <c>data.object</c> of the event.</param>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Theory]
+    [InlineData("checkout.session.completed", """{"id":"cs_test_1","payment_status":"unpaid"}""")]
+    [InlineData("charge.refunded", """{"id":"ch_1","payment_intent":"pi_1","amount_refunded":500,"currency":"usd"}""")]
+    [InlineData("charge.dispute.created", """{"id":"dp_1","payment_intent":"pi_1","amount":1001,"currency":"usd"}""")]
+    [InlineData("refund.failed", """{"id":"re_1","payment_intent":"pi_1","amount":500,"currency":"usd"}""")]
+    [InlineData("payment_intent.payment_failed", """{"id":"pi_1","amount":1001,"currency":"usd"}""")]
+    [InlineData("setup_intent.succeeded", """{"id":"seti_1"}""")]
+    [InlineData("customer.created", """{"id":"cus_1"}""")]
+    public async Task Handle_SendsNoHintForAnEventThatChangesNoOrderAsync(string type, string payload)
+    {
+        var host = new RecordingPaymentHost();
+        var body = "{\"id\":\"evt_4\",\"type\":\"" + type + "\",\"data\":{\"object\":" + payload + "}}";
+
+        var reply = await DeliverAsync(CallWith(body, Sign(body, Now), host: host));
+
+        reply.Status.Should().Be(200);
+        host.Requested.Should().BeEmpty();
+    }
+
+    /// <summary>A session id that is not a Checkout Session id is never handed to the host.</summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task Handle_SendsNoHintForASessionIdOfTheWrongShapeAsync()
+    {
+        var host = new RecordingPaymentHost();
+        var body = SessionEvent("checkout.session.completed", "paid", "cs_a/b");
+
+        var reply = await DeliverAsync(CallWith(body, Sign(body, Now), host: host));
+
+        reply.Status.Should().Be(200);
+        host.Requested.Should().BeEmpty();
+    }
+
+    /// <summary>
+    /// A delivery that fails verification sends no hint, so a forger cannot make the plugin ask the host anything.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task Handle_SendsNoHintForARefusedDeliveryAsync()
+    {
+        var host = new RecordingPaymentHost();
+        var forged = StripeWebhookSignatureTests.HeaderFor(PaidEvent, Now, "whsec_someone_elses_secret");
+
+        var reply = await DeliverAsync(CallWith(PaidEvent, forged, host: host));
+
+        reply.Status.Should().Be(400);
+        host.Requested.Should().BeEmpty();
+    }
+
+    /// <summary>
+    /// A redelivery still sends the hint: it is safe to repeat, and a retry after a failed first attempt must deliver
+    /// it instead of being swallowed by the marker of the event.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task Handle_SendsTheHintAgainForARedeliveryAsync()
+    {
+        var host = new RecordingPaymentHost();
+        var gateway = _harness.Create(clock: new FixedTimeProvider(Now));
+        var call = CallWith(PaidEvent, Sign(PaidEvent, Now), host: host);
+
+        await gateway.HandleAsync(call, CancellationToken.None);
+        var second = await gateway.HandleAsync(call, CancellationToken.None);
+
+        second.Status.Should().Be(200);
+        host.Requested.Should().Equal("cs_test_1", "cs_test_1");
+        _store.Writes.Should().Be(1);
+    }
+
+    /// <summary>
+    /// A host that cannot be asked to read an order is not asked: Stripe still gets its 200 and the event is recorded.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task Handle_AcknowledgesASettledSessionWhenTheHostCannotBeAskedAsync()
+    {
+        var reply = await DeliverAsync(CallWith(PaidEvent, Sign(PaidEvent, Now)));
+
+        reply.Status.Should().Be(200);
+        _store.Values.Should().ContainKey("stripe:event:evt_1");
+        _harness.Log.Messages.Should().Contain(message => message.Contains("cannot be asked to read an order"));
+    }
+
+    /// <summary>
+    /// A host that fails the request fails the endpoint, so Stripe delivers the event again, and nothing is recorded
+    /// for the event, so the retry is not taken for a redelivery.
+    /// </summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task Handle_LetsAFailureOfTheHostSurfaceAndRecordsNothingAsync()
+    {
+        var host = new RecordingPaymentHost { Failure = new InvalidOperationException("The host is down.") };
+
+        var act = () => DeliverAsync(CallWith(PaidEvent, Sign(PaidEvent, Now), host: host));
+
+        await act.Should().ThrowAsync<InvalidOperationException>();
+        _store.Writes.Should().Be(0);
     }
 }

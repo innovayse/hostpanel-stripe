@@ -14,9 +14,6 @@ namespace Innovayse.Hostpanel.Plugins.Stripe.Application;
 /// </summary>
 internal sealed class StripeCheckoutService
 {
-    /// <summary>The longest product name Stripe accepts on a line item.</summary>
-    private const int MaxProductNameLength = 250;
-
     /// <summary>The longest <c>client_reference_id</c> Stripe accepts.</summary>
     private const int MaxReferenceLength = 200;
 
@@ -87,30 +84,33 @@ internal sealed class StripeCheckoutService
         var orderNumber = StripeText.Truncate(instruction.OrderNumber, MaxReferenceLength);
         var productName = StripeText.Truncate(
             string.IsNullOrWhiteSpace(instruction.Description) ? $"Order {orderNumber}" : instruction.Description.Trim(),
-            MaxProductNameLength);
+            StripeLineItems.MaxNameLength);
+        var items = StripeLineItems.Choose(instruction.Lines, productName, amount, currency);
 
         // The order number is unique per attempt, so a retried call after a timeout opens no second session; the hash
-        // of the amount, currency, return address, e-mail address and options makes a changed request a new key
+        // of the amount, currency, return address, e-mail address, lines and options makes a changed request a new key
         // instead of a stale session. The card is saved only on a customer the host got from EnsureCustomerAsync, and
         // only when it asked for it.
         var customerId = instruction.SavePaymentMethod && StripeIds.IsCustomer(instruction.CustomerRef)
             ? instruction.CustomerRef
             : null;
         var payerEmail = StripeText.Email(instruction.PayerEmail);
+        var keyExtra = payerEmail + "\n" + _options.Fingerprint();
+        var itemsFingerprint = StripeLineItems.Fingerprint(items, productName, amount);
+        if (itemsFingerprint.Length > 0)
+        {
+            keyExtra += "\n" + itemsFingerprint;
+        }
+
         var key = StripeIdempotency.CheckoutKey(
-            orderNumber,
-            instruction.AmountMinor,
-            currency,
-            instruction.ReturnUrl,
-            customerId,
-            payerEmail + "\n" + _options.Fingerprint());
+            orderNumber, instruction.AmountMinor, currency, instruction.ReturnUrl, customerId, keyExtra);
         var session = await _api.CreateCheckoutSessionAsync(
             new StripeCheckoutInstruction(
                 orderNumber,
                 productName,
                 instruction.ReturnUrl,
                 currency,
-                amount,
+                items,
                 LocaleFor(instruction.Language),
                 customerId,
                 payerEmail,

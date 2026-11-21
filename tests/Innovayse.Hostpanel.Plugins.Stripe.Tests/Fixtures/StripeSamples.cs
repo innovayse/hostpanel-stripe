@@ -75,7 +75,7 @@ public static class StripeSamples
     /// <summary>Builds a payment method.</summary>
     /// <param name="id">The payment method id.</param>
     /// <param name="customer">The customer it is attached to, or null for none.</param>
-    /// <param name="type">Stripe's method type.</param>
+    /// <param name="type">Stripe's method type; <c>sepa_debit</c> carries its last four digits and no expiry.</param>
     /// <param name="brand">The card brand word.</param>
     /// <param name="last4">The last four digits.</param>
     /// <param name="month">The expiry month.</param>
@@ -104,6 +104,9 @@ public static class StripeSamples
             ["type"] = type,
             ["customer"] = customer,
             ["card"] = type == "card" ? card : null,
+            ["sepa_debit"] = type == "sepa_debit"
+                ? new Dictionary<string, object?> { ["last4"] = last4, ["country"] = "DE" }
+                : null,
         });
     }
 

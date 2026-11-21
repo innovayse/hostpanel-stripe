@@ -25,9 +25,6 @@ internal sealed record StripeCheckoutOptions(
     /// <summary>The setting text that asks for authentication on every card.</summary>
     private const string AnyText = "any";
 
-    /// <summary>The payment method types this plugin offers to turn on; any other word in the setting is dropped.</summary>
-    private static readonly string[] OfferedTypes = ["card", "sepa_debit", "bacs_debit"];
-
     /// <summary>The characters Stripe refuses in a statement descriptor suffix.</summary>
     private static readonly char[] RefusedSuffixCharacters = ['<', '>', '\\', '\'', '"', '*'];
 
@@ -46,7 +43,7 @@ internal sealed record StripeCheckoutOptions(
         var types = (paymentMethodTypes ?? string.Empty)
             .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Select(type => type.ToLowerInvariant())
-            .Where(type => OfferedTypes.Contains(type, StringComparer.Ordinal))
+            .Where(StripeMethodTypes.IsOffered)
             .Distinct(StringComparer.Ordinal)
             .ToArray();
         return new StripeCheckoutOptions(
@@ -56,6 +53,21 @@ internal sealed record StripeCheckoutOptions(
                 : StripeThreeDSecure.Automatic,
             CleanSuffix(statementDescriptorSuffix),
             types);
+    }
+
+    /// <summary>
+    /// Tells which payment method types a payer may save on Stripe's setup page: a card always, and SEPA Direct Debit
+    /// when the setting offers it and the instance charges in the currency it is charged in.
+    /// </summary>
+    /// <param name="currency">The upper-case alpha code of the currency this instance charges in.</param>
+    /// <returns>The types, in the order they are sent to Stripe.</returns>
+    public IReadOnlyList<StripePaymentMethodType> SavedMethodTypes(string currency)
+    {
+        return StripeMethodTypes.Storable
+            .Where(type => type == StripePaymentMethodType.Card
+                || (PaymentMethodTypes.Contains(StripeMethodTypes.Word(type), StringComparer.Ordinal)
+                    && StripeMethodTypes.CanCharge(type, currency)))
+            .ToArray();
     }
 
     /// <summary>Builds the text that stands for these options inside an idempotency key.</summary>
