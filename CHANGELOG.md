@@ -6,6 +6,13 @@ All notable changes to this plugin are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-11-21
+
+### Changed
+
+- The plugin is built on `Hostpanel.Sdk` 3.11.0. Behaviour is unchanged.
+- Stripe takes whole integers, and ISK, UGX and the three decimal currencies differ from ISO 4217, so the amount conversion stays in the plugin. There is no minor unit table or decimal text conversion to replace with the SDK's `PluginMoney`.
+
 ## [1.2.0] - 2026-11-20
 
 ### Added
