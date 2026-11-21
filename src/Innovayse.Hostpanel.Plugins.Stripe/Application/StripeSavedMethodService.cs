@@ -8,10 +8,10 @@ using Microsoft.Extensions.Logging;
 namespace Innovayse.Hostpanel.Plugins.Stripe.Application;
 
 /// <summary>
-/// The use cases that keep a client's cards at Stripe: finding or creating the customer, saving a card, listing,
-/// choosing the default and removing. A card is saved on a Stripe Checkout page in setup mode, so the payer types the
-/// number on Stripe's page and it never passes through the plugin or the host. The plugin only handles ids and the
-/// display members Stripe returns.
+/// The use cases that keep a client's cards and SEPA bank accounts at Stripe: finding or creating the customer, saving
+/// a method, listing, choosing the default and removing. A method is saved on a Stripe Checkout page in setup mode, so
+/// the payer types the card number or the IBAN on Stripe's page and it never passes through the plugin or the host.
+/// The plugin only handles ids and the display members Stripe returns.
 /// </summary>
 internal sealed class StripeSavedMethodService
 {
@@ -27,6 +27,12 @@ internal sealed class StripeSavedMethodService
     /// <summary>The Stripe calls.</summary>
     private readonly IStripeStoredApi _api;
 
+    /// <summary>The administrator's choices, which say whether a bank account may be saved.</summary>
+    private readonly StripeCheckoutOptions _options;
+
+    /// <summary>The alpha code of the currency this plugin instance charges in, upper case.</summary>
+    private readonly string _currency;
+
     /// <summary>
     /// Structured logger; it never receives a secret, a card detail or text taken from Stripe's answer.
     /// </summary>
@@ -34,10 +40,15 @@ internal sealed class StripeSavedMethodService
 
     /// <summary>Initializes a new instance of the <see cref="StripeSavedMethodService"/> class.</summary>
     /// <param name="api">The Stripe calls.</param>
+    /// <param name="options">The administrator's choices.</param>
+    /// <param name="currency">The alpha code of the currency this plugin instance charges in, upper case.</param>
     /// <param name="logger">Structured logger.</param>
-    public StripeSavedMethodService(IStripeStoredApi api, ILogger logger)
+    public StripeSavedMethodService(
+        IStripeStoredApi api, StripeCheckoutOptions options, string currency, ILogger logger)
     {
         _api = api;
+        _options = options;
+        _currency = currency;
         _logger = logger;
     }
 
@@ -87,7 +98,9 @@ internal sealed class StripeSavedMethodService
         return new CredentialCustomerResult(created.Id);
     }
 
-    /// <summary>Opens the Stripe page on which the payer saves a card.</summary>
+    /// <summary>
+    /// Opens the Stripe page on which the payer saves a card, or a SEPA bank account when the setting offers it.
+    /// </summary>
     /// <param name="context">The customer and the absolute return address.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>The session, in redirect mode, with the page the payer is sent to.</returns>
@@ -107,8 +120,11 @@ internal sealed class StripeSavedMethodService
             throw new ArgumentException("The return URL must be an absolute https address.", nameof(context));
         }
 
+        // Stripe needs the currency on a page that offers a bank debit; a page with a card alone is sent as before.
+        var types = _options.SavedMethodTypes(_currency);
+        var currency = types.Count > 1 ? _currency : null;
         var session = await _api.CreateSetupSessionAsync(
-            new StripeSetupInstruction(context.CustomerRef, context.ReturnUrl), ct);
+            new StripeSetupInstruction(context.CustomerRef, context.ReturnUrl, types, currency), ct);
         if (!StripeIds.IsCheckoutSession(session.Id) || !StripeUrls.IsHttps(session.Url))
         {
             throw StripeApiException.InvalidResponse();
@@ -166,9 +182,11 @@ internal sealed class StripeSavedMethodService
             throw StripeApiException.InvalidResponse();
         }
 
-        if (!method.IsCard || !string.Equals(method.CustomerId, customerId, StringComparison.Ordinal))
+        if (!StripeMethodTypes.IsStorable(method.Type)
+            || !string.Equals(method.CustomerId, customerId, StringComparison.Ordinal))
         {
-            _logger.LogWarning("Stripe setup session {SessionId} stored no card attached to its customer", sessionId);
+            _logger.LogWarning(
+                "Stripe setup session {SessionId} stored no card or bank account attached to its customer", sessionId);
             return NotSaved;
         }
 
@@ -195,7 +213,8 @@ internal sealed class StripeSavedMethodService
 
         var methods = await _api.ListPaymentMethodsAsync(customerRef, ct);
         var foreign = methods.Any(
-            method => !method.IsCard || !string.Equals(method.CustomerId, customerRef, StringComparison.Ordinal));
+            method => !StripeMethodTypes.IsStorable(method.Type)
+                || !string.Equals(method.CustomerId, customerRef, StringComparison.Ordinal));
         if (foreign)
         {
             throw StripeApiException.InvalidResponse();
@@ -218,10 +237,10 @@ internal sealed class StripeSavedMethodService
         RequireCustomer(customerRef, nameof(customerRef));
         RequireMethod(methodRef, nameof(methodRef));
         var method = await StripeAttachedMethod.FindAsync(_api, customerRef, methodRef, ct);
-        if (method is null || !method.IsCard)
+        if (method is null || !StripeMethodTypes.IsStorable(method.Type))
         {
             throw new ArgumentException(
-                "The payment method is not a card attached to the customer.", nameof(methodRef));
+                "The payment method is not a card or bank account attached to the customer.", nameof(methodRef));
         }
 
         var updated = await _api.SetDefaultMethodAsync(customerRef, methodRef, ct);
@@ -274,13 +293,17 @@ internal sealed class StripeSavedMethodService
             throw StripeApiException.InvalidResponse();
         }
 
+        // A bank account has no brand and no expiry: the SDK asks for a null brand and a zero expiry in that case.
         return new SavedMethod(
             method.Id,
             StripeCardDisplay.Brand(method.Brand),
             StripeCardDisplay.Last4(method.Last4),
             method.ExpiryMonth,
             method.ExpiryYear,
-            string.Equals(defaultMethodId, method.Id, StringComparison.Ordinal));
+            string.Equals(defaultMethodId, method.Id, StringComparison.Ordinal))
+        {
+            Kind = method.Type == StripePaymentMethodType.Card ? SavedMethodKind.Card : SavedMethodKind.BankAccount,
+        };
     }
 
     /// <summary>Refuses a value that is not a Stripe customer id.</summary>

@@ -1,8 +1,11 @@
+using Innovayse.Hostpanel.Plugins.Stripe.Domain.Enums;
+
 namespace Innovayse.Hostpanel.Plugins.Stripe.Domain;
 
-/// <summary>What the plugin asks Stripe for when it charges a saved card without the payer present.</summary>
-/// <param name="CustomerId">The customer the card belongs to.</param>
-/// <param name="MethodId">The saved card to charge.</param>
+/// <summary>What the plugin asks Stripe for when it charges a saved method without the payer present.</summary>
+/// <param name="CustomerId">The customer the method belongs to.</param>
+/// <param name="MethodId">The saved method to charge.</param>
+/// <param name="MethodType">The kind of the saved method, which the intent is restricted to.</param>
 /// <param name="Amount">The amount in Stripe's units for <paramref name="Currency"/>.</param>
 /// <param name="Currency">The currency as an upper-case alpha code.</param>
 /// <param name="InvoiceReference">
@@ -17,6 +20,7 @@ namespace Innovayse.Hostpanel.Plugins.Stripe.Domain;
 internal sealed record StripeIntentInstruction(
     string CustomerId,
     string MethodId,
+    StripePaymentMethodType MethodType,
     long Amount,
     string Currency,
     string InvoiceReference,

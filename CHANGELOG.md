@@ -6,6 +6,28 @@ All notable changes to this plugin are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-11-21
+
+### Added
+
+- A verified Checkout Session event (`checkout.session.completed` for a paid session, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed` and `checkout.session.expired`) now asks the host to read that order at once, through the SDK's `IPluginHostPaymentApi.RequestOrderReadAsync`. The webhook still never settles a payment: the host reads the status through `GetStatusAsync` and records what it answers. A delayed method such as SEPA Direct Debit therefore settles when Stripe says so instead of at the next poll. The hint is sent before the redelivery check, so a retry after a failed attempt still delivers it. A host without that interface is not asked, and an event that carries no session sends no hint.
+- SEPA Direct Debit can be saved and charged for renewals. When `payment_method_types` offers it and the instance currency is EUR, Stripe's setup page offers a SEPA bank account beside the card. A saved bank account is listed with `SavedMethodKind.BankAccount`, its last four digits and no brand and no expiry. A charge of it is a PaymentIntent restricted to `sepa_debit`, off session and confirmed, which stays processing for days and is answered `Pending` until the debit settles. `FindChargeAsync` then reports it. A bank account is never charged in a currency other than EUR: such a charge is declined and nothing is posted.
+- The Checkout Session carries the invoice lines (`PaymentInstruction.Lines`) as one line item each, so the hosted page and the Stripe invoice are itemised. The lines are used only when every line has a description, a whole quantity of at least one and a price above zero, there are at most 100 of them and together they add up to the amount exactly. Otherwise the session keeps its single line, so the total charged is always the host's amount. With automatic tax every line is priced tax inclusive.
+
+### Changed
+
+- `minHostVersion` is 0.8.0, because the plugin now uses members of `Hostpanel.Sdk` 3.11.0 that an older host does not provide.
+- The listing of saved methods makes one call for each storable type, cards and SEPA bank accounts, and joins the answers.
+- The words `card`, `sepa_debit` and `bacs_debit` are written once, in one table of payment method types, instead of in three places. The idempotency key of a Checkout Session also covers the lines.
+
+### Not adopted
+
+- BACS Direct Debit stays a one-off payment method. Stripe lists off session payments and SetupIntents as unsupported for it, so it is not saved or charged for renewals.
+- `RefundInstruction.TransactionId` is not used. A refund reads the Checkout Session first, because the amount is converted with the currency Stripe charged, which may differ from the one configured now, and reading the payment intent instead would cost the same single call.
+- `DueAt` is not used. A Checkout Session can expire at most 24 hours after it was created, so it cannot follow an invoice due date that is days away, and an overdue invoice must still be payable.
+- `PayerName`, `PayerPhone`, `BillingCountry` and `ClientTaxId` are not used. Checkout only prefills them on a customer object, which is a different design, and a tax id needs a Stripe tax id type that the SDK does not carry.
+- `CallbackBaseUrl` is not used. Stripe webhook endpoints are set for the account in the dashboard, not for each session.
+
 ## [1.3.0] - 2026-11-21
 
 ### Changed

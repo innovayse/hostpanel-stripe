@@ -17,9 +17,6 @@ internal sealed class StripeStoredClient : IStripeStoredApi
     /// <summary>Checkout Session mode that saves a card without taking a payment.</summary>
     private const string SetupMode = "setup";
 
-    /// <summary>The one payment method type the plugin stores and charges.</summary>
-    private const string CardType = "card";
-
     /// <summary>Stripe's <c>true</c> in a form field.</summary>
     private const string TrueText = "true";
 
@@ -119,15 +116,24 @@ internal sealed class StripeStoredClient : IStripeStoredApi
         Require(StripeIds.IsCustomer(instruction.CustomerId), nameof(instruction));
 
         // A Checkout Session in setup mode creates the SetupIntent itself, and a SetupIntent made that way is for
-        // off session use, so the card can be charged later without the payer.
+        // off session use, so the method can be charged later without the payer.
         var form = new List<KeyValuePair<string, string>>
         {
             new("mode", SetupMode),
             new(StripeFields.Customer, instruction.CustomerId),
             new("success_url", instruction.ReturnUrl),
             new("cancel_url", instruction.ReturnUrl),
-            new("payment_method_types[0]", CardType),
         };
+        for (var index = 0; index < instruction.MethodTypes.Count; index++)
+        {
+            form.Add(new($"payment_method_types[{index}]", StripeMethodTypes.Word(instruction.MethodTypes[index])));
+        }
+
+        if (instruction.Currency is not null)
+        {
+            // Stripe wants the currency on a setup page that offers a bank debit.
+            form.Add(new(StripeFields.Currency, instruction.Currency.ToLowerInvariant()));
+        }
 
         var response = await _transport.SendAsync(HttpMethod.Post, SessionsPath, form, null, ct);
         return Read(response, StripeSetupSessionReader.FromJson);
@@ -155,9 +161,18 @@ internal sealed class StripeStoredClient : IStripeStoredApi
         string customerId, CancellationToken ct)
     {
         Require(StripeIds.IsCustomer(customerId), nameof(customerId));
-        var path = $"{MethodsPath}?customer={customerId}&type={CardType}&limit={PageSize}";
-        var response = await _transport.SendAsync(HttpMethod.Get, path, null, null, ct);
-        return Read(response, list => StripeJson.Items(list, StripeFields.Data, StripePaymentMethodReader.FromJson));
+
+        // Stripe lists one type per call, so every storable type is asked for and the answers are joined.
+        var methods = new List<StripePaymentMethod>();
+        foreach (var type in StripeMethodTypes.Storable)
+        {
+            var path = $"{MethodsPath}?customer={customerId}&type={StripeMethodTypes.Word(type)}&limit={PageSize}";
+            var response = await _transport.SendAsync(HttpMethod.Get, path, null, null, ct);
+            methods.AddRange(
+                Read(response, list => StripeJson.Items(list, StripeFields.Data, StripePaymentMethodReader.FromJson)));
+        }
+
+        return methods;
     }
 
     /// <inheritdoc/>
@@ -209,7 +224,7 @@ internal sealed class StripeStoredClient : IStripeStoredApi
             new(StripeFields.Currency, instruction.Currency.ToLowerInvariant()),
             new(StripeFields.Customer, instruction.CustomerId),
             new(StripeFields.PaymentMethod, instruction.MethodId),
-            new("payment_method_types[0]", CardType),
+            new("payment_method_types[0]", StripeMethodTypes.Word(instruction.MethodType)),
             new("confirm", TrueText),
             new("off_session", TrueText),
             new("description", $"Invoice {instruction.InvoiceReference}"),

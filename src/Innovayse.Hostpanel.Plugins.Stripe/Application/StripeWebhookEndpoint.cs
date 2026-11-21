@@ -1,6 +1,7 @@
 using System.Text;
 using Hostpanel.Sdk.Plugins.Endpoints;
 using Hostpanel.Sdk.Plugins.Enums;
+using Hostpanel.Sdk.Plugins.Host;
 using Hostpanel.Sdk.Plugins.Store;
 using Innovayse.Hostpanel.Plugins.Stripe.Application.Interfaces;
 using Innovayse.Hostpanel.Plugins.Stripe.Domain;
@@ -16,11 +17,15 @@ namespace Innovayse.Hostpanel.Plugins.Stripe.Application;
 /// fails verification (or reaches a plugin with no signing secret) is answered 400.
 /// </summary>
 /// <remarks>
-/// The SDK offers a callback no way to settle a payment: it carries no client and no payment hook. A payment settles
-/// through <see cref="StripePaymentGateway.GetStatusAsync(string, CancellationToken)"/>, which the host's reconciliation polls and which always
-/// reads Stripe's own state. The verified event is therefore logged and recorded once in the plugin store, for a limited
-/// time, which makes a redelivery a visible no-op; it never decides a payment's state by itself. Disputes, failed
-/// refunds and failed payments are logged as warnings, since the host has no way to receive them.
+/// A callback never settles a payment. A payment settles through
+/// <see cref="StripePaymentGateway.GetStatusAsync(string, CancellationToken)"/>, which always reads Stripe's own state.
+/// What a verified Checkout Session event does is hint: when the session was paid, failed or expired, the endpoint asks
+/// the host to read that order now (<see cref="IPluginHostPaymentApi.RequestOrderReadAsync"/>), so a delayed method
+/// such as SEPA Direct Debit settles when Stripe says so instead of at the next poll. The host may ignore the request,
+/// and a host without that interface is simply not asked. The hint is idempotent, so it is sent before the redelivery
+/// check: a retry after a failed first attempt still delivers it. The verified event is also logged and recorded once
+/// in the plugin store, for a limited time, which makes a redelivery a visible no-op. Disputes, failed refunds and
+/// failed payments are logged as warnings, since the host has no way to receive them.
 /// </remarks>
 internal sealed class StripeWebhookEndpoint
 {
@@ -108,6 +113,11 @@ internal sealed class StripeWebhookEndpoint
             return Text(200, Acknowledged);
         }
 
+        if (AsksForARead(outcome.Kind) && StripeIds.IsCheckoutSession(outcome.SessionId))
+        {
+            await HintAsync(call.Host, outcome.SessionId!, ct);
+        }
+
         if (!await IsFirstDeliveryAsync(call.Store, outcome, ct))
         {
             _logger.LogInformation("Stripe event {EventId} was delivered again and is ignored", outcome.EventId);
@@ -155,6 +165,39 @@ internal sealed class StripeWebhookEndpoint
             _logger.LogWarning("The plugin store is full, so Stripe event {EventId} is not recorded", outcome.EventId);
             return true;
         }
+    }
+
+    /// <summary>
+    /// Tells the host that a Checkout Session probably changed, so it reads the order now. It only hints: the host
+    /// reads the status itself and may ignore the request. A host that cannot take it is not asked.
+    /// </summary>
+    /// <param name="host">The host API of the call.</param>
+    /// <param name="sessionId">The Checkout Session id, which is the gateway order id the host stored.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>A task that completes when the host has taken the request, or at once when it cannot.</returns>
+    private async Task HintAsync(IPluginHostApi host, string sessionId, CancellationToken ct)
+    {
+        if (host is not IPluginHostPaymentApi paymentHost)
+        {
+            _logger.LogInformation("The host cannot be asked to read an order, so the payment waits for its own read");
+            return;
+        }
+
+        // A failure is not caught: the endpoint then answers with an error and Stripe sends the event again.
+        await paymentHost.RequestOrderReadAsync(sessionId, ct);
+    }
+
+    /// <summary>Tells whether an event is one after which the host is asked to read the order.</summary>
+    /// <param name="kind">What the event means.</param>
+    /// <returns>
+    /// <see langword="true"/> for a session that was paid, whose delayed payment failed or that expired; a session that
+    /// only finished with the money still to come changes nothing, and the other events carry no session.
+    /// </returns>
+    private static bool AsksForARead(StripeEventKind kind)
+    {
+        return kind is StripeEventKind.SessionPaid
+            or StripeEventKind.SessionPaymentFailed
+            or StripeEventKind.SessionExpired;
     }
 
     /// <summary>Tells whether an event is one an operator should look at, so it is logged as a warning.</summary>

@@ -8,11 +8,12 @@ using Microsoft.Extensions.Logging;
 namespace Innovayse.Hostpanel.Plugins.Stripe.Application;
 
 /// <summary>
-/// The use cases that charge a saved card without the payer present and find that charge again. A charge is a
-/// PaymentIntent confirmed off session; a card that needs the payer to authenticate is sent through Stripe's own
-/// authentication page; a refusal is an outcome, never an exception. The host's idempotency key reaches Stripe as the
-/// <c>Idempotency-Key</c> and is kept in the intent's metadata, which is how <see cref="FindChargeAsync"/> finds the
-/// charge when the first answer was lost.
+/// The use cases that charge a saved card or SEPA bank account without the payer present and find that charge again.
+/// A charge is a PaymentIntent confirmed off session (a bank debit stays processing for days, which is a pending
+/// outcome the host resolves by looking the charge up again); a card that needs the payer to authenticate is sent
+/// through Stripe's own authentication page; a refusal is an outcome, never an exception. The host's idempotency key
+/// reaches Stripe as the <c>Idempotency-Key</c> and is kept in the intent's metadata, which is how
+/// <see cref="FindChargeAsync"/> finds the charge when the first answer was lost.
 /// </summary>
 internal sealed class StripeStoredChargeService
 {
@@ -77,11 +78,13 @@ internal sealed class StripeStoredChargeService
         }
 
         var method = await StripeAttachedMethod.FindAsync(_api, instruction.CustomerRef, instruction.MethodRef, ct);
-        if (method is null || !method.IsCard)
+        if (method is null || !StripeMethodTypes.CanCharge(method.Type, currency))
         {
             _logger.LogWarning(
-                "Stripe payment method {MethodId} is not a card of the customer; nothing was charged",
-                instruction.MethodRef);
+                "Stripe payment method {MethodId} is not a card or bank account of the customer that can be charged in "
+                + "{Currency}; nothing was charged",
+                instruction.MethodRef,
+                currency);
             return StripeChargeMapper.Declined;
         }
 
@@ -89,6 +92,7 @@ internal sealed class StripeStoredChargeService
             new StripeIntentInstruction(
                 instruction.CustomerRef,
                 instruction.MethodRef,
+                method.Type,
                 amount,
                 currency,
                 StripeText.Truncate(instruction.InvoiceReference.Trim(), MaxInvoiceReferenceLength),

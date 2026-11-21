@@ -23,9 +23,6 @@ internal sealed class StripeApiClient : IStripeApi
     /// </summary>
     private const string OffSessionUsage = "off_session";
 
-    /// <summary>Quantity of the single line item.</summary>
-    private const string SingleQuantity = "1";
-
     /// <summary>The path of the Checkout Sessions collection.</summary>
     private const string SessionsPath = "/v1/checkout/sessions";
 
@@ -66,15 +63,22 @@ internal sealed class StripeApiClient : IStripeApi
             new("success_url", instruction.ReturnUrl),
             new("cancel_url", instruction.ReturnUrl),
             new("client_reference_id", instruction.OrderNumber),
-            new("line_items[0][quantity]", SingleQuantity),
-            new("line_items[0][price_data][currency]", instruction.Currency.ToLowerInvariant()),
-            new("line_items[0][price_data][unit_amount]", instruction.Amount.ToString(CultureInfo.InvariantCulture)),
-            new("line_items[0][price_data][product_data][name]", instruction.ProductName),
             new("metadata[orderNumber]", instruction.OrderNumber),
             new("payment_intent_data[metadata][orderNumber]", instruction.OrderNumber),
             new("payment_intent_data[description]", instruction.ProductName),
             new("locale", instruction.Locale),
         };
+
+        for (var index = 0; index < instruction.Items.Count; index++)
+        {
+            var item = instruction.Items[index];
+            var prefix = $"line_items[{index}]";
+            form.Add(new($"{prefix}[quantity]", item.Quantity.ToString(CultureInfo.InvariantCulture)));
+            form.Add(new($"{prefix}[price_data][currency]", instruction.Currency.ToLowerInvariant()));
+            form.Add(new(
+                $"{prefix}[price_data][unit_amount]", item.UnitAmount.ToString(CultureInfo.InvariantCulture)));
+            form.Add(new($"{prefix}[price_data][product_data][name]", item.Name));
+        }
 
         if (instruction.CustomerId is not null)
         {
@@ -173,10 +177,14 @@ internal sealed class StripeApiClient : IStripeApi
             return;
         }
 
-        // The line item is priced tax inclusive, so the total the payer pays stays the host's invoice total and the
+        // Every line is priced tax inclusive, so the total the payer pays stays the host's invoice total and the
         // host's amount check still holds; Stripe only works out how much of it is tax.
         form.Add(new("automatic_tax[enabled]", TrueText));
-        form.Add(new("line_items[0][price_data][tax_behavior]", InclusiveTax));
+        for (var index = 0; index < instruction.Items.Count; index++)
+        {
+            form.Add(new($"line_items[{index}][price_data][tax_behavior]", InclusiveTax));
+        }
+
         form.Add(new("invoice_creation[enabled]", TrueText));
         if (instruction.CustomerId is not null)
         {
