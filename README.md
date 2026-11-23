@@ -112,6 +112,10 @@ These points follow Stripe's reference but were not run against a live account. 
 
 Stripe's card element embedded in host pages (the plugin has no front end part, so the save mode is always a redirect). Waiting for an SDK change: reacting to disputes and refund events in the host, and a per session currency. Not done on purpose: a checkout expiry that follows the invoice due date (Stripe lets a session live at most 24 hours), `TransactionId` on a refund instruction (a refund reads the session first to convert the amount with the currency Stripe charged), prefilling the payer's name, phone, country and tax id (Checkout only does it on a customer object), and the callback base address (webhook endpoints are set in the Stripe dashboard). Not done because they need a screen the host does not have: the Billing Portal for client self service of payment methods.
 
+## Brand assets
+
+The Stripe name and logo belong to Stripe and are used here only to identify the integration, unaltered. The plugin icon is the Stripe app icon published on the official brand page, https://stripe.com/newsroom/brand-assets: the same 512 by 512 shape in the same colour (`#533AFD`) as the `favicon.svg` that page serves, with only a role and a title added and the rounded corners written as one rounded rectangle. The cover shows the official white Stripe wordmark from the "Stripe logo kit" download of the same page, path data unchanged, on the plugin's own background. No logo here is drawn or redrawn.
+
 ## Develop
 
 Needs the .NET 8 SDK and nothing else: no Hostpanel checkout, no running host and no network access to the gateway. The gateway is replaced by a stand-in in the tests.

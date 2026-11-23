@@ -6,6 +6,12 @@ All notable changes to this plugin are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-11-23
+
+### Changed
+
+- The marketplace cover shows the official Stripe wordmark from the brand page instead of the name set in a plain typeface. The plugin icon was checked against the official app icon and is unchanged, and the README now names the source of both in a Brand assets section.
+
 ## [1.4.0] - 2026-11-21
 
 ### Added
