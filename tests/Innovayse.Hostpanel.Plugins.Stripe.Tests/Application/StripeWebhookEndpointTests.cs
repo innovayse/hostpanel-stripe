@@ -343,6 +343,9 @@ public sealed class StripeWebhookEndpointTests
     {
         var body = "{\"id\":\"evt_7\",\"type\":\"" + type + "\",\"data\":{\"object\":" + payload + "}}";
 
+        // A decided dispute and a refund look up their session to hint the host; a session that exists makes no difference here.
+        _harness.Stripe.Enqueue("""{"object":"list","data":[],"has_more":false}""");
+
         var reply = await DeliverAsync(CallWith(body, Sign(body, Now)));
 
         reply.Status.Should().Be(200);

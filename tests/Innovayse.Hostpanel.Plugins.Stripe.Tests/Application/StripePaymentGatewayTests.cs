@@ -332,7 +332,7 @@ public sealed class StripePaymentGatewayTests
         status.TransactionId.Should().Be("pi_1");
         status.AmountMinor.Should().Be(1001);
         status.Currency.Should().Be("840");
-        _stripe.Requests.Should().ContainSingle().Which.Path.Should().Be("/v1/checkout/sessions/cs_test_1");
+        _stripe.Requests.Should().ContainSingle().Which.Path.Should().Be("/v1/checkout/sessions/cs_test_1?expand%5B%5D=payment_intent.latest_charge.dispute");
     }
 
     /// <summary>The amount of a session Stripe prices in its own units is reported back in ISO minor units.</summary>

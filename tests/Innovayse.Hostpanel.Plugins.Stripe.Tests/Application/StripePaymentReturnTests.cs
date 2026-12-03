@@ -56,7 +56,7 @@ public sealed class StripePaymentReturnTests
 
         status.State.Should().Be(GatewayPaymentState.Pending);
         var request = _harness.Stripe.Requests.Should().ContainSingle().Subject;
-        request.Path.Should().Be("/v1/checkout/sessions/cs_test_1");
+        request.Path.Should().Be("/v1/checkout/sessions/cs_test_1?expand%5B%5D=payment_intent.latest_charge.dispute");
         request.Body.Should().BeEmpty();
     }
 
