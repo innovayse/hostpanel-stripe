@@ -26,6 +26,12 @@ internal sealed class StripeApiClient : IStripeApi
     /// <summary>The path of the Checkout Sessions collection.</summary>
     private const string SessionsPath = "/v1/checkout/sessions";
 
+    /// <summary>
+    /// The query that makes a session read carry its payment intent, that intent's latest charge and the charge's
+    /// dispute, so one call tells whether the payment was taken back. The brackets are percent encoded.
+    /// </summary>
+    private const string SessionExpand = "?expand%5B%5D=payment_intent.latest_charge.dispute";
+
     /// <summary>The path of the refunds collection.</summary>
     private const string RefundsPath = "/v1/refunds";
 
@@ -121,7 +127,7 @@ internal sealed class StripeApiClient : IStripeApi
     public async Task<StripeCheckoutSession> GetCheckoutSessionAsync(string sessionId, CancellationToken ct)
     {
         RequireSessionId(sessionId);
-        var response = await _transport.SendAsync(HttpMethod.Get, $"{SessionsPath}/{sessionId}", null, null, ct);
+        var response = await _transport.SendAsync(HttpMethod.Get, $"{SessionsPath}/{sessionId}{SessionExpand}", null, null, ct);
         return ReadSession(response);
     }
 
@@ -136,7 +142,7 @@ internal sealed class StripeApiClient : IStripeApi
     }
 
     /// <inheritdoc/>
-    public async Task<string> CreateRefundAsync(StripeRefundInstruction instruction, CancellationToken ct)
+    public async Task<StripeRefund> CreateRefundAsync(StripeRefundInstruction instruction, CancellationToken ct)
     {
         var form = new List<KeyValuePair<string, string>>
         {
@@ -148,7 +154,40 @@ internal sealed class StripeApiClient : IStripeApi
         // The key comes from the host's refund id: a retry of one refund repeats it and gets the first answer, while two
         // partial refunds of the same amount are different refunds with different ids, so neither blocks the other.
         var response = await _transport.SendAsync(HttpMethod.Post, RefundsPath, form, instruction.IdempotencyKey, ct);
-        return StripeJson.String(response, StripeFields.Id) ?? throw StripeApiException.InvalidResponse();
+        return ReadRefund(response);
+    }
+
+    /// <inheritdoc/>
+    public async Task<StripeRefund> GetRefundAsync(string refundId, CancellationToken ct)
+    {
+        if (!StripeIds.IsRefund(refundId))
+        {
+            throw new ArgumentException("Not a Stripe refund id.", nameof(refundId));
+        }
+
+        var response = await _transport.SendAsync(HttpMethod.Get, $"{RefundsPath}/{refundId}", null, null, ct);
+        return ReadRefund(response);
+    }
+
+    /// <inheritdoc/>
+    public async Task<string?> FindCheckoutSessionIdAsync(string paymentIntentId, CancellationToken ct)
+    {
+        if (!StripeIds.IsPaymentIntent(paymentIntentId))
+        {
+            throw new ArgumentException("Not a Stripe payment intent id.", nameof(paymentIntentId));
+        }
+
+        var response = await _transport.SendAsync(
+            HttpMethod.Get, $"{SessionsPath}?payment_intent={paymentIntentId}&limit=1", null, null, ct);
+        try
+        {
+            var sessions = StripeJson.Items(response, StripeFields.Data, StripeJson.RequiredId);
+            return sessions.Count == 0 ? null : sessions[0];
+        }
+        catch (JsonException)
+        {
+            throw StripeApiException.InvalidResponse();
+        }
     }
 
     /// <summary>Adds the administrator's choices to a session form.</summary>
@@ -202,6 +241,22 @@ internal sealed class StripeApiClient : IStripeApi
         if (!StripeIds.IsCheckoutSession(sessionId))
         {
             throw new ArgumentException("Not a Stripe Checkout Session id.", nameof(sessionId));
+        }
+    }
+
+    /// <summary>Reads a refund out of a response, reporting a malformed one as the plugin's own exception.</summary>
+    /// <param name="response">The response object.</param>
+    /// <returns>The refund.</returns>
+    /// <exception cref="StripeApiException">The object is not a refund.</exception>
+    private static StripeRefund ReadRefund(JsonElement response)
+    {
+        try
+        {
+            return StripeRefundReader.FromJson(response);
+        }
+        catch (JsonException)
+        {
+            throw StripeApiException.InvalidResponse();
         }
     }
 

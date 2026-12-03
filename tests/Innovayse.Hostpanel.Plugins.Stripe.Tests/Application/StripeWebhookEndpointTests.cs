@@ -343,6 +343,9 @@ public sealed class StripeWebhookEndpointTests
     {
         var body = "{\"id\":\"evt_7\",\"type\":\"" + type + "\",\"data\":{\"object\":" + payload + "}}";
 
+        // A decided dispute and a refund look up their session to hint the host; a session that exists makes no difference here.
+        _harness.Stripe.Enqueue("""{"object":"list","data":[],"has_more":false}""");
+
         var reply = await DeliverAsync(CallWith(body, Sign(body, Now)));
 
         reply.Status.Should().Be(200);
@@ -397,7 +400,6 @@ public sealed class StripeWebhookEndpointTests
     [InlineData("checkout.session.completed", """{"id":"cs_test_1","payment_status":"unpaid"}""")]
     [InlineData("charge.refunded", """{"id":"ch_1","payment_intent":"pi_1","amount_refunded":500,"currency":"usd"}""")]
     [InlineData("charge.dispute.created", """{"id":"dp_1","payment_intent":"pi_1","amount":1001,"currency":"usd"}""")]
-    [InlineData("refund.failed", """{"id":"re_1","payment_intent":"pi_1","amount":500,"currency":"usd"}""")]
     [InlineData("payment_intent.payment_failed", """{"id":"pi_1","amount":1001,"currency":"usd"}""")]
     [InlineData("setup_intent.succeeded", """{"id":"seti_1"}""")]
     [InlineData("customer.created", """{"id":"cus_1"}""")]
@@ -409,6 +411,59 @@ public sealed class StripeWebhookEndpointTests
         var reply = await DeliverAsync(CallWith(body, Sign(body, Now), host: host));
 
         reply.Status.Should().Be(200);
+        host.Requested.Should().BeEmpty();
+    }
+
+    /// <summary>
+    /// A decided dispute and a refund that failed or changed name only a payment intent, so the plugin finds the session it
+    /// was made for and asks the host to read that order, which is how a lost dispute and a failed refund reach the host.
+    /// </summary>
+    /// <param name="type">The Stripe event type.</param>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Theory]
+    [InlineData("charge.dispute.closed")]
+    [InlineData("refund.failed")]
+    [InlineData("refund.updated")]
+    public async Task Handle_AsksTheHostToReadTheOrderOfTheDisputeOrRefundAsync(string type)
+    {
+        var host = new RecordingPaymentHost();
+        var body = "{\"id\":\"evt_8\",\"type\":\"" + type + "\",\"data\":{\"object\":{\"id\":\"x_1\",\"payment_intent\":\"pi_1\",\"amount\":500,\"currency\":\"usd\"}}}";
+        _harness.Stripe.Enqueue("""{"object":"list","data":[{"id":"cs_test_1"}],"has_more":false}""");
+
+        var reply = await DeliverAsync(CallWith(body, Sign(body, Now), host: host));
+
+        reply.Status.Should().Be(200);
+        host.Requested.Should().Equal("cs_test_1");
+        _harness.Stripe.Requests.Single().Path.Should().Be("/v1/checkout/sessions?payment_intent=pi_1&limit=1");
+    }
+
+    /// <summary>A payment made with a saved method has no session, so a dispute on it sends no hint.</summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task Handle_SendsNoHintWhenThePaymentIntentHasNoSessionAsync()
+    {
+        var host = new RecordingPaymentHost();
+        var body = """{"id":"evt_9","type":"charge.dispute.closed","data":{"object":{"id":"dp_1","payment_intent":"pi_1","amount":500,"currency":"usd"}}}""";
+        _harness.Stripe.Enqueue("""{"object":"list","data":[],"has_more":false}""");
+
+        var reply = await DeliverAsync(CallWith(body, Sign(body, Now), host: host));
+
+        reply.Status.Should().Be(200);
+        host.Requested.Should().BeEmpty();
+    }
+
+    /// <summary>A payment intent id of the wrong shape is never put into a request to Stripe.</summary>
+    /// <returns>A task that completes when the assertions have run.</returns>
+    [Fact]
+    public async Task Handle_DoesNotLookUpAPaymentIntentOfTheWrongShapeAsync()
+    {
+        var host = new RecordingPaymentHost();
+        var body = """{"id":"evt_10","type":"charge.dispute.closed","data":{"object":{"id":"dp_1","payment_intent":"pi_1&x=y","amount":500,"currency":"usd"}}}""";
+
+        var reply = await DeliverAsync(CallWith(body, Sign(body, Now), host: host));
+
+        reply.Status.Should().Be(200);
+        _harness.Stripe.Requests.Should().BeEmpty();
         host.Requested.Should().BeEmpty();
     }
 

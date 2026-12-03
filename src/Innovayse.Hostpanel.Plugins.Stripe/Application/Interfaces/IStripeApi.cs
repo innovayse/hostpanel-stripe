@@ -34,9 +34,25 @@ internal interface IStripeApi
     /// <summary>Refunds a payment.</summary>
     /// <param name="instruction">What to refund.</param>
     /// <param name="ct">Cancellation token.</param>
-    /// <returns>The refund id (<c>re_...</c>).</returns>
+    /// <returns>The refund Stripe created, with its id (<c>re_...</c>) and where it stands.</returns>
     /// <exception cref="StripeApiException">Stripe answered with an error status.</exception>
-    Task<string> CreateRefundAsync(StripeRefundInstruction instruction, CancellationToken ct);
+    Task<StripeRefund> CreateRefundAsync(StripeRefundInstruction instruction, CancellationToken ct);
+
+    /// <summary>Reads a refund by id, which changes nothing at Stripe.</summary>
+    /// <param name="refundId">The refund id, which must have the <c>re_</c> shape so it cannot alter the request path.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>The refund.</returns>
+    /// <exception cref="ArgumentException"><paramref name="refundId"/> is not a refund id.</exception>
+    /// <exception cref="StripeApiException">Stripe answered with an error status.</exception>
+    Task<StripeRefund> GetRefundAsync(string refundId, CancellationToken ct);
+
+    /// <summary>Finds the Checkout Session a payment intent was made for.</summary>
+    /// <param name="paymentIntentId">The payment intent id, which must have the <c>pi_</c> shape so it cannot alter the query.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>The session id, or <see langword="null"/> when no session was made for the intent, as with a charge of a saved method.</returns>
+    /// <exception cref="ArgumentException"><paramref name="paymentIntentId"/> is not a payment intent id.</exception>
+    /// <exception cref="StripeApiException">Stripe answered with an error status.</exception>
+    Task<string?> FindCheckoutSessionIdAsync(string paymentIntentId, CancellationToken ct);
 
     /// <summary>Reads the account the secret key belongs to, which proves the key works and tells whether the account takes payments.</summary>
     /// <param name="ct">Cancellation token.</param>

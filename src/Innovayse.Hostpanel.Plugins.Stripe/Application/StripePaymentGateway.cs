@@ -28,7 +28,7 @@ namespace Innovayse.Hostpanel.Plugins.Stripe.Application;
 /// Configured from the admin Integrations page via <c>integration:stripe:*</c> settings.
 /// </summary>
 public sealed class StripePaymentGateway
-    : PaymentGatewayBase, IPaymentCancelPlugin, IPaymentReturnPlugin, IStoredCredentialPlugin, IPluginEndpoints, IPluginStatus
+    : PaymentGatewayBase, IPaymentCancelPlugin, IPaymentReturnPlugin, IPaymentRefundStatePlugin, IStoredCredentialPlugin, IPluginEndpoints, IPluginStatus
 {
     /// <summary>The plugin id as declared in plugin.json.</summary>
     public const string PluginId = "stripe";
@@ -91,6 +91,18 @@ public sealed class StripePaymentGateway
     public string CurrencyCode => StripeCurrency.TryGetNumeric(ConfiguredAlpha(), out var numeric) ? numeric : StripeCurrency.UnknownNumeric;
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// With <c>multi_currency</c> on, any currency the plugin offers is accepted, and each payment is charged in the
+    /// currency of its invoice; otherwise only the configured currency is.
+    /// </remarks>
+    public bool AcceptsCurrency(string currencyNumeric)
+    {
+        return IsMultiCurrency()
+            ? StripeCurrency.FindAlpha(currencyNumeric) is not null
+            : string.Equals(currencyNumeric, CurrencyCode, StringComparison.Ordinal);
+    }
+
+    /// <inheritdoc/>
     public async Task<PaymentSession> CreatePaymentAsync(PaymentInstruction instruction, CancellationToken ct)
     {
         return await CreateCheckoutService().CreatePaymentAsync(instruction, ct);
@@ -131,13 +143,35 @@ public sealed class StripePaymentGateway
     /// <inheritdoc/>
     /// <remarks>
     /// The host's <see cref="RefundInstruction.RefundId"/> becomes Stripe's <c>Idempotency-Key</c>, so a retry of the
-    /// same refund after a timeout or a crash answers the first refund instead of refunding again.
+    /// same refund after a timeout or a crash answers the first refund instead of refunding again. A host that knows
+    /// refunds finish later calls <see cref="StartRefundAsync"/> instead.
     /// </remarks>
     public async Task<string> RefundAsync(RefundInstruction instruction, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(instruction);
-        return await CreateCheckoutService().RefundAsync(
-            instruction.GatewayOrderId, instruction.AmountMinor, StripeIdempotency.RefundKey(instruction.RefundId), ct);
+        var result = await CreateCheckoutService().StartRefundAsync(instruction, ct);
+        return result.GatewayReference;
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Stripe accepts a refund to a bank account and finishes it later, so the answer is pending until Stripe says
+    /// <c>succeeded</c>. The refund id is the idempotency key, as in
+    /// <see cref="RefundAsync(RefundInstruction, CancellationToken)"/>. When the host passes the payment intent and the
+    /// currency the payment was charged in, the refund is made without reading the session first.
+    /// </remarks>
+    public async Task<PaymentRefundResult> StartRefundAsync(RefundInstruction instruction, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(instruction);
+        return await CreateCheckoutService().StartRefundAsync(instruction, ct);
+    }
+
+    /// <inheritdoc/>
+    public async Task<PaymentRefundResult> GetRefundStateAsync(
+        RefundInstruction instruction, string gatewayReference, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(instruction);
+        return await CreateCheckoutService().GetRefundStateAsync(gatewayReference, ct);
     }
 
     /// <inheritdoc/>
@@ -178,7 +212,7 @@ public sealed class StripePaymentGateway
 
         // The secret is read per call, since the admin may change it while the plugin is loaded.
         var endpoint = new StripeWebhookEndpoint(
-            GetConfig(StripeConfigKeys.WebhookSecret), new StripeEventReader(), _clock, _logger);
+            GetConfig(StripeConfigKeys.WebhookSecret), new StripeEventReader(), _clock, TryCreateClient(), _logger);
         return await endpoint.HandleAsync(call, ct);
     }
 
@@ -241,6 +275,21 @@ public sealed class StripePaymentGateway
         await CreateSavedMethodService().RemoveMethodAsync(customerRef, methodRef, ct);
     }
 
+    /// <summary>Builds the Stripe client of the saved secret key when it is usable.</summary>
+    /// <returns>The client, or null when the secret key is missing or of the wrong kind.</returns>
+    private IStripeApi? TryCreateClient()
+    {
+        try
+        {
+            return CreateClient();
+        }
+        catch (InvalidOperationException)
+        {
+            // CreateClient refuses a missing or wrong kind of key with a fixed message that holds no key.
+            return null;
+        }
+    }
+
     /// <summary>Builds the payment use cases, against the Stripe client of the saved secret key.</summary>
     /// <returns>The service, working in the currency and with the options this instance is set to.</returns>
     /// <exception cref="InvalidOperationException">
@@ -248,7 +297,7 @@ public sealed class StripePaymentGateway
     /// </exception>
     private StripeCheckoutService CreateCheckoutService()
     {
-        return new StripeCheckoutService(CreateClient(), ConfiguredAlpha(), ReadCheckoutOptions(), _logger);
+        return new StripeCheckoutService(CreateClient(), ConfiguredAlpha(), IsMultiCurrency(), ReadCheckoutOptions(), _logger);
     }
 
     /// <summary>Builds the Stripe Checkout, refund and account client from the saved secret key.</summary>
@@ -321,7 +370,7 @@ public sealed class StripePaymentGateway
     /// </exception>
     private StripeStoredChargeService CreateChargeService()
     {
-        return new StripeStoredChargeService(CreateStoredClient(), ConfiguredAlpha(), _logger);
+        return new StripeStoredChargeService(CreateStoredClient(), ConfiguredAlpha(), IsMultiCurrency(), _logger);
     }
 
     /// <summary>Reads the Checkout settings the administrator may have saved.</summary>
@@ -333,6 +382,13 @@ public sealed class StripePaymentGateway
             GetConfig(StripeConfigKeys.ThreeDSecure),
             GetConfig(StripeConfigKeys.StatementDescriptorSuffix),
             GetConfig(StripeConfigKeys.PaymentMethodTypes));
+    }
+
+    /// <summary>Reads the <c>multi_currency</c> setting.</summary>
+    /// <returns><see langword="true"/> only when the administrator turned it on.</returns>
+    private bool IsMultiCurrency()
+    {
+        return bool.TryParse(GetConfig(StripeConfigKeys.MultiCurrency), out var enabled) && enabled;
     }
 
     /// <summary>Reads the configured currency, defaulting when none is saved.</summary>

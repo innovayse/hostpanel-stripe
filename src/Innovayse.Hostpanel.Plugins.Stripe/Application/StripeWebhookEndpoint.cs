@@ -24,8 +24,10 @@ namespace Innovayse.Hostpanel.Plugins.Stripe.Application;
 /// such as SEPA Direct Debit settles when Stripe says so instead of at the next poll. The host may ignore the request,
 /// and a host without that interface is simply not asked. The hint is idempotent, so it is sent before the redelivery
 /// check: a retry after a failed first attempt still delivers it. The verified event is also logged and recorded once
-/// in the plugin store, for a limited time, which makes a redelivery a visible no-op. Disputes, failed refunds and
-/// failed payments are logged as warnings, since the host has no way to receive them.
+/// in the plugin store, for a limited time, which makes a redelivery a visible no-op. A dispute that was decided and a
+/// refund that failed or changed carry no session, so the session of their payment intent is looked up and read the same
+/// way: the host reads the status itself and reverses a payment whose dispute was lost, or learns that a refund finished or
+/// failed. Disputes, failed refunds and failed payments are also logged as warnings.
 /// </remarks>
 internal sealed class StripeWebhookEndpoint
 {
@@ -62,6 +64,9 @@ internal sealed class StripeWebhookEndpoint
     /// <summary>The clock the signature timestamp is compared with.</summary>
     private readonly TimeProvider _clock;
 
+    /// <summary>Finds the session of a payment intent, or null when the secret key is not usable.</summary>
+    private readonly IStripeApi? _api;
+
     /// <summary>Structured logger; it never receives a header or a body.</summary>
     private readonly ILogger _logger;
 
@@ -69,9 +74,11 @@ internal sealed class StripeWebhookEndpoint
     /// <param name="secret">The webhook signing secret (<c>whsec_...</c>), or null or white space when none is saved.</param>
     /// <param name="reader">Reads the payload of a verified event.</param>
     /// <param name="clock">The clock the signature timestamp is checked against.</param>
+    /// <param name="api">The Stripe calls that find the session of a payment intent; null when the secret key is not usable, so such an event is only logged.</param>
     /// <param name="logger">Structured logger.</param>
-    public StripeWebhookEndpoint(string? secret, IStripeEventReader reader, TimeProvider clock, ILogger logger)
+    public StripeWebhookEndpoint(string? secret, IStripeEventReader reader, TimeProvider clock, IStripeApi? api, ILogger logger)
     {
+        _api = api;
         _secret = string.IsNullOrWhiteSpace(secret) ? null : secret.Trim();
         _reader = reader;
         _clock = clock;
@@ -113,9 +120,10 @@ internal sealed class StripeWebhookEndpoint
             return Text(200, Acknowledged);
         }
 
-        if (AsksForARead(outcome.Kind) && StripeIds.IsCheckoutSession(outcome.SessionId))
+        var sessionId = await FindSessionToReadAsync(outcome, ct);
+        if (sessionId is not null)
         {
-            await HintAsync(call.Host, outcome.SessionId!, ct);
+            await HintAsync(call.Host, sessionId, ct);
         }
 
         if (!await IsFirstDeliveryAsync(call.Store, outcome, ct))
@@ -168,6 +176,30 @@ internal sealed class StripeWebhookEndpoint
     }
 
     /// <summary>
+    /// Finds the order the host should read after an event: the session of a session event, or, for a dispute that was decided
+    /// and a refund that changed, the session the event's payment intent was made for (the host has no other way to learn
+    /// that a payment was taken back or that a refund failed).
+    /// </summary>
+    /// <param name="outcome">The verified event.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>The Checkout Session id, or null when the event needs no read or names no session.</returns>
+    private async Task<string?> FindSessionToReadAsync(StripeWebhookOutcome outcome, CancellationToken ct)
+    {
+        if (AsksForARead(outcome.Kind))
+        {
+            return StripeIds.IsCheckoutSession(outcome.SessionId) ? outcome.SessionId : null;
+        }
+
+        if (!ChangesAnOrder(outcome.Kind) || _api is null || !StripeIds.IsPaymentIntent(outcome.PaymentIntentId))
+        {
+            return null;
+        }
+
+        // A failure is not caught: the endpoint then answers with an error and Stripe sends the event again.
+        return await _api.FindCheckoutSessionIdAsync(outcome.PaymentIntentId!, ct);
+    }
+
+    /// <summary>
     /// Tells the host that a Checkout Session probably changed, so it reads the order now. It only hints: the host
     /// reads the status itself and may ignore the request. A host that cannot take it is not asked.
     /// </summary>
@@ -198,6 +230,16 @@ internal sealed class StripeWebhookEndpoint
         return kind is StripeEventKind.SessionPaid
             or StripeEventKind.SessionPaymentFailed
             or StripeEventKind.SessionExpired;
+    }
+
+    /// <summary>Tells whether an event is one that can change what the host reads for an order, though it names no session.</summary>
+    /// <param name="kind">What the event means.</param>
+    /// <returns><see langword="true"/> for a decided dispute (the payment may be taken back) and for a refund that failed or changed.</returns>
+    private static bool ChangesAnOrder(StripeEventKind kind)
+    {
+        return kind is StripeEventKind.DisputeClosed
+            or StripeEventKind.RefundFailed
+            or StripeEventKind.RefundUpdated;
     }
 
     /// <summary>Tells whether an event is one an operator should look at, so it is logged as a warning.</summary>

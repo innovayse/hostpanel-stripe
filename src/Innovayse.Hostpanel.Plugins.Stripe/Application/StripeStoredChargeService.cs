@@ -26,6 +26,9 @@ internal sealed class StripeStoredChargeService
     /// <summary>The alpha code of the currency this plugin instance charges in, upper case.</summary>
     private readonly string _currency;
 
+    /// <summary>Whether a charge may be made in any currency the plugin offers instead of only in <see cref="_currency"/>.</summary>
+    private readonly bool _multiCurrency;
+
     /// <summary>
     /// Structured logger; it never receives a secret, a card detail or text taken from Stripe's answer.
     /// </summary>
@@ -34,11 +37,13 @@ internal sealed class StripeStoredChargeService
     /// <summary>Initializes a new instance of the <see cref="StripeStoredChargeService"/> class.</summary>
     /// <param name="api">The Stripe calls.</param>
     /// <param name="currency">The alpha code of the currency this plugin instance charges in, upper case.</param>
+    /// <param name="multiCurrency">Whether a charge may be made in any currency the plugin offers.</param>
     /// <param name="logger">Structured logger.</param>
-    public StripeStoredChargeService(IStripeStoredApi api, string currency, ILogger logger)
+    public StripeStoredChargeService(IStripeStoredApi api, string currency, bool multiCurrency, ILogger logger)
     {
         _api = api;
         _currency = currency;
+        _multiCurrency = multiCurrency;
         _logger = logger;
     }
 
@@ -143,7 +148,7 @@ internal sealed class StripeStoredChargeService
 
     /// <summary>Checks an instruction before anything is sent.</summary>
     /// <param name="instruction">The instruction.</param>
-    /// <returns>The alpha code of the currency to charge in, which is the one this plugin instance is set to.</returns>
+    /// <returns>The alpha code of the currency to charge in, which is the one this plugin instance is set to, or any the plugin offers when it charges in several.</returns>
     /// <exception cref="ArgumentException">
     /// An id, the key, the invoice reference, the return address or the currency is unusable.
     /// </exception>
@@ -182,7 +187,7 @@ internal sealed class StripeStoredChargeService
         }
 
         var alpha = StripeCurrency.FindAlpha(instruction.Currency);
-        if (alpha is null || !string.Equals(alpha, _currency, StringComparison.Ordinal))
+        if (alpha is null || (!_multiCurrency && !string.Equals(alpha, _currency, StringComparison.Ordinal)))
         {
             throw new ArgumentException(
                 "The currency is not the one this Stripe instance charges in.", nameof(instruction));

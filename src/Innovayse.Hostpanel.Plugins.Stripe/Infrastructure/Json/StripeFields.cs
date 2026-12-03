@@ -116,4 +116,10 @@ internal static class StripeFields
 
     /// <summary>The amount of a dispute, a refund or a PaymentIntent, in Stripe's units.</summary>
     public const string Amount = "amount";
+
+    /// <summary>The latest charge of a PaymentIntent.</summary>
+    public const string LatestCharge = "latest_charge";
+
+    /// <summary>The dispute of a charge.</summary>
+    public const string Dispute = "dispute";
 }

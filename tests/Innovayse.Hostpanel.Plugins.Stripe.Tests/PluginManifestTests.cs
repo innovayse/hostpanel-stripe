@@ -124,6 +124,7 @@ public sealed class PluginManifestTests
                 StripeConfigKeys.SecretKey,
                 StripeConfigKeys.WebhookSecret,
                 StripeConfigKeys.Currency,
+                StripeConfigKeys.MultiCurrency,
                 StripeConfigKeys.AutomaticTax,
                 StripeConfigKeys.ThreeDSecure,
                 StripeConfigKeys.StatementDescriptorSuffix,
@@ -174,6 +175,27 @@ public sealed class PluginManifestTests
             .Single(name => name.Name == "Hostpanel.Sdk");
 
         sdk.Version!.Major.Should().Be(3);
+    }
+
+    /// <summary>The manifest names the SDK package it is built against, which is the one pinned in the central package file.</summary>
+    [Fact]
+    public void Manifest_NamesTheSdkPackageItIsBuiltAgainst()
+    {
+        var pinned = typeof(StripePaymentGateway).Assembly.GetReferencedAssemblies()
+            .Single(name => name.Name == "Hostpanel.Sdk").Version!;
+
+        var declared = Version.Parse(Read().SdkPackageVersion!);
+
+        declared.Major.Should().Be(pinned.Major);
+        declared.Minor.Should().Be(pinned.Minor);
+        declared.Should().BeGreaterThanOrEqualTo(new Version(3, 19, 0));
+    }
+
+    /// <summary>The refund state and the reversed payment need a host that reads them, which is 0.12.0 or later.</summary>
+    [Fact]
+    public void Manifest_NeedsAHostThatKnowsTheNewestPaymentStates()
+    {
+        Version.Parse(Read().MinHostVersion!).Should().BeGreaterThanOrEqualTo(new Version(0, 12, 0));
     }
 
     /// <summary>
