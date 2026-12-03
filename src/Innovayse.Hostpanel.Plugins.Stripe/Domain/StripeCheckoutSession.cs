@@ -10,6 +10,11 @@ namespace Innovayse.Hostpanel.Plugins.Stripe.Domain;
 /// <param name="PaymentIntentId">The payment intent (<c>pi_...</c>) created when the payer pays; null before that.</param>
 /// <param name="AmountTotal">The amount in Stripe's units; null when Stripe did not report it.</param>
 /// <param name="Currency">The currency as a lower-case alpha code; null when Stripe did not report it.</param>
+/// <param name="DisputeLost">
+/// Whether the payer's dispute of the payment was decided against the merchant, so Stripe took the money back. Only a
+/// read that expands the payment's charge can tell; false when it is not known.
+/// </param>
+/// <param name="Failure">What the last payment attempt on the session failed with, or <see langword="null"/> when none did.</param>
 internal sealed record StripeCheckoutSession(
     string Id,
     string? Url,
@@ -17,4 +22,6 @@ internal sealed record StripeCheckoutSession(
     StripePaymentStatus PaymentStatus,
     string? PaymentIntentId,
     long? AmountTotal,
-    string? Currency);
+    string? Currency,
+    bool DisputeLost = false,
+    StripeAttemptFailure? Failure = null);

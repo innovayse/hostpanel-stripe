@@ -27,4 +27,7 @@ internal static class StripeConfigKeys
 
     /// <summary>Key for the payment method types Checkout offers.</summary>
     public const string PaymentMethodTypes = "payment_method_types";
+
+    /// <summary>Key for the switch that charges each invoice in its own currency instead of one currency per instance.</summary>
+    public const string MultiCurrency = "multi_currency";
 }

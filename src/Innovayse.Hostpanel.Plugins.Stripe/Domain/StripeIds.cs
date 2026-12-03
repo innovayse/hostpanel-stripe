@@ -19,6 +19,9 @@ internal static class StripeIds
     /// <summary>The prefix of a Checkout Session id.</summary>
     private const string CheckoutSessionPrefix = "cs_";
 
+    /// <summary>The prefix of a refund id.</summary>
+    private const string RefundPrefix = "re_";
+
     /// <summary>The most characters of an id after its prefix; Stripe's ids are well below it.</summary>
     private const int MaxIdBodyLength = 200;
 
@@ -56,6 +59,16 @@ internal static class StripeIds
     public static bool IsPaymentIntent(string? value)
     {
         return HasShape(value, PaymentIntentPrefix);
+    }
+
+    /// <summary>
+    /// Tells whether a value is a refund id (<c>re_</c> and then letters, digits and underscores).
+    /// </summary>
+    /// <param name="value">The value to check.</param>
+    /// <returns><see langword="true"/> for a refund id.</returns>
+    public static bool IsRefund(string? value)
+    {
+        return HasShape(value, RefundPrefix);
     }
 
     /// <summary>
