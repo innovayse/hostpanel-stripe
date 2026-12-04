@@ -1,0 +1,7 @@
+# gitleaks false positives, reviewed: test fixtures with synthetic or documented sample values, PEM marker strings, format samples and character alphabets. No live credential.
+0079cfd02694580e688251742afb0490c831a406:tests/Innovayse.Hostpanel.Plugins.Stripe.Tests/Application/StripeConnectionCheckTests.cs:generic-api-key:70
+35502273b08c0452cd1c99a2f68ef9ff18a43242:tests/Innovayse.Hostpanel.Plugins.Stripe.Tests/Infrastructure/StripeTransportTests.cs:generic-api-key:18
+dedac6663616aa03d01cdf0f6b6f8e820d13c435:tests/Innovayse.Hostpanel.Plugins.Stripe.Tests/Application/StripePaymentGatewayTests.cs:generic-api-key:20
+dedac6663616aa03d01cdf0f6b6f8e820d13c435:tests/Innovayse.Hostpanel.Plugins.Stripe.Tests/Application/StripePaymentGatewayTests.cs:generic-api-key:455
+dedac6663616aa03d01cdf0f6b6f8e820d13c435:tests/Innovayse.Hostpanel.Plugins.Stripe.Tests/Fixtures/StripeGatewayHarness.cs:generic-api-key:10
+dedac6663616aa03d01cdf0f6b6f8e820d13c435:tests/Innovayse.Hostpanel.Plugins.Stripe.Tests/Fixtures/StripeGatewayHarness.cs:generic-api-key:13
